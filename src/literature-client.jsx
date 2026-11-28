@@ -43,8 +43,16 @@ function useRecommendationFeed(active) {
   }, []);
   React.useEffect(() => {
     if (!active) return;
-    void load();
-    return () => pending.current?.abort();
+    const reload = () => {
+      setData(null);
+      void load();
+    };
+    reload();
+    window.addEventListener('dsh-workbench-literature-reset', reload);
+    return () => {
+      window.removeEventListener('dsh-workbench-literature-reset', reload);
+      pending.current?.abort();
+    };
   }, [active, load]);
   return { data, loading, failed, load };
 }

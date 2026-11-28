@@ -5,3 +5,15 @@
 .drw-literature-team-search label{flex:1;min-width:0}
 .drw-literature-team .drw-literature-team-card{display:block;padding-inline-start:14px}
 .drw-literature-team .drw-literature-team-path{margin:3px 0;color:var(--dsw-alias-label-secondary,#667085);overflow-wrap:anywhere;font-size:12px}
+.drw-literature-recommendation-controls{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px}
+.drw-literature-recommendation-controls>div{min-width:0;color:var(--dsw-alias-label-secondary,#667085);overflow-wrap:anywhere}
+.drw-literature-recommendation-controls time{font-size:12px}
+.drw-literature-recommendation-controls>button{flex-shrink:0;margin-inline-start:auto}
+.drw-literature-recommendation-card{grid-template-columns:minmax(0,1fr)}
+.drw-literature-recommendation-card .drw-literature-meta{align-items:center}
+.drw-literature-recommendation-source{border-radius:5px;background:var(--dsw-alias-bg-layer-2,#eef1f6);padding:1px 7px}
+.drw-literature-recommendation-card .drw-literature-recommendation-reason{margin-top:8px;color:var(--dsw-alias-label-secondary,#667085);font-size:12px;overflow-wrap:anywhere}
+@container(max-width:580px){
+  .drw-literature-tabs{column-gap:14px;row-gap:0;flex-wrap:wrap}
+  .drw-literature-tabs button{white-space:nowrap}
+}

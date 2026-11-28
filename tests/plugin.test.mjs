@@ -12,6 +12,7 @@ function makeReact() {
     useRef: initial => ({ current: initial }),
     useEffect: () => {},
     useCallback: cb => cb,
+    useMemo: fn => fn(),
     forwardRef: render => props => render(props, null),
     useSyncExternalStore: (_subscribe, snapshot) => snapshot(),
     createElement: (type, props, ...children) => ({
@@ -118,7 +119,7 @@ test('checked-in client artifacts are exactly regenerated from their source', as
   for (const name of ['content','office','office-import','tools','deadlines','updates','update-archive','native-office-activity','office-workspace','files','competitions','servers','server-tools','ssh-credentials','service-utils','literature']) assert.equal(await read(`lib/workbench/${name}.js`), await read(`src/workbench/${name}.js`));
 });
 
-test('browser module registers eight native DSH main pages and sidebar rows in order', async () => {
+test('browser module registers four sidebar workflows and retains every old main route', async () => {
   const { id, module } = loadBrowserModule(await read('lib/client.js'));
   assert.equal(id, 'dsh-research-workbench');
   assert.deepEqual(Array.from(module.inject), ['slots', 'layout', 'remote', 'remote.settings', 'sessions']);
@@ -129,31 +130,29 @@ test('browser module registers eight native DSH main pages and sidebar rows in o
   // Re-run in a global with both fields, keeping its same module-loader contract.
   let entry;
   vm.runInNewContext(await read('lib/client.js'), {
-    window: { __ModuleLoader__: { load(value) { entry = value; } }, addEventListener() {}, removeEventListener() {} },
+    window: { __ModuleLoader__: { load(value) { entry = value; } }, __DSH_WORKBENCH_MATERIALS__: {}, addEventListener() {}, removeEventListener() {} },
     document: host.document,
     setInterval: () => 1, clearInterval() {},
   }, { timeout: 2500 });
+  const react = makeReact();
   const plugin = entry.factory((name) => {
     assert.equal(name, 'react');
-    return makeReact();
+    return react;
   });
   plugin.apply(host.ctx);
   const main = host.registrations.filter(x => x.options.name === 'main');
   const sidebar = host.registrations.filter(x => x.options.name === 'sidebar.panellist');
-  assert.equal(main.length, 8);
-  assert.equal(sidebar.length, 8);
+  assert.equal(main.length, 10);
+  assert.equal(sidebar.length, 4);
   assert.deepEqual(main.map(x => x.options.key), [
-    'research-proposals', 'research-slides', 'research-papers', 'research-literature', 'research-ip', 'research-ccf', 'research-competitions', 'research-servers',
+    'research-literature', 'research-documents', 'research-slides', 'research-contests',
+    'research-papers', 'research-ccf', 'research-proposals', 'research-ip', 'research-competitions', 'research-servers',
   ]);
   assert.deepEqual(sidebar.map(x => [x.options.id, x.options.label, x.options.order]), [
-    ['research-proposals', '项目书', 20],
-    ['research-slides', 'PPT 工作台', 30],
-    ['research-papers', '论文管理', 40],
-    ['research-literature', '文献', 45],
-    ['research-ip', '专利与软著', 50],
-    ['research-ccf', 'CCF 截稿', 60],
-    ['research-competitions', '科研竞赛', 70],
-    ['research-servers', '服务器', 80],
+    ['research-literature', '论文', 20],
+    ['research-documents', '文档写作', 30],
+    ['research-slides', 'PPT', 40],
+    ['research-contests', '竞赛', 50],
   ]);
   assert.equal(host.elementStyles.length, 1);
   const updates = host.registrations.find(x => x.options.name === 'plugins.detail.section');
@@ -167,32 +166,95 @@ test('browser module registers eight native DSH main pages and sidebar rows in o
     assert.equal(typeof icon.type, 'function');
   }
 
-  const proposal = main[0];
-  const proposalPage = proposal.Component(proposal.options.inject());
+  const render = id => {
+    const record = main.find(item => item.options.key === id);
+    return record.Component(record.options.inject());
+  };
+  const interactive = (id, unwrap = false) => {
+    const values = [];
+    return () => {
+      let next = 0;
+      const defaults = react.useState;
+      react.useState = initial => {
+        const index = next++;
+        if (index === values.length) values.push(typeof initial === 'function' ? initial() : initial);
+        return [values[index], update => { values[index] = typeof update === 'function' ? update(values[index]) : update; }];
+      };
+      try {
+        const page = render(id);
+        return unwrap ? page.type(page.props) : page;
+      } finally { react.useState = defaults; }
+    };
+  };
+  const button = (page, label) => flatten(page).find(x => x?.type === 'button' && textOf(x) === label);
+  const proposalPage = render('research-proposals');
   assert.match(textOf(proposalPage), /项目书/);
   assert.match(textOf(proposalPage), /上传文件或模板/);
-  assert.doesNotMatch(textOf(proposalPage), /选用模板|实验室共享文件|新建项目书|章节标题/);
-  const returnChat = flatten(proposalPage).filter(x => x?.type === 'button').find(x => textOf(x).includes('返回聊天'));
-  assert.ok(returnChat);
-  await returnChat.props.onClick();
+  await button(proposalPage, '返回聊天').props.onClick();
   assert.equal(host.selected.at(-1), null);
 
-  const paper = main[2];
-  const paperPage = paper.Component(paper.options.inject());
-  assert.match(textOf(paperPage), /论文管理/);
+  const paperHub = interactive('research-literature');
+  const libraryPage = paperHub();
+  assert.equal(button(libraryPage, '文献库').props['aria-current'], 'page');
+  assert.ok(button(libraryPage, '论文写作'));
+  assert.ok(button(libraryPage, '投稿工具'));
+  assert.match(textOf(libraryPage), /搜索 arXiv 文献/);
+  button(libraryPage, '论文写作').props.onClick();
+  assert.ok(button(paperHub(), '新建论文'));
+  button(paperHub(), '投稿工具').props.onClick();
+  assert.match(textOf(paperHub()), /CCF 分级/);
+
+  const paperPage = render('research-papers');
+  assert.equal(button(paperPage, '论文写作').props['aria-current'], 'page');
+  assert.ok(button(paperPage, '新建论文'));
   assert.match(textOf(paperPage), /正在加载本地论文项目/);
-  const buttons = flatten(paperPage).filter(x => x?.type === 'button');
-  const paperReturn = buttons.find(x => textOf(x).includes('返回聊天'));
-  assert.ok(paperReturn);
-  await paperReturn.props.onClick();
+  await button(paperPage, '返回聊天').props.onClick();
   assert.equal(host.selected.at(-1), null);
-  const slidePage = main[1].Component(main[1].options.inject());
-  assert.match(textOf(slidePage), /PPT 工作台/);
-  const ip = main.find(x => x.options.key === 'research-ip');
-  const ipPage = ip.Component(ip.options.inject());
-  const literature = main.find(x => x.options.key === 'research-literature');
-  assert.match(textOf(literature.Component(literature.options.inject())), /文献.*arXiv/s);
-  assert.match(textOf(ipPage), /专利与软著/);
+
+  const submissionPage = render('research-ccf');
+  assert.equal(button(submissionPage, '投稿工具').props['aria-current'], 'page');
+  assert.match(textOf(submissionPage), /CCF 分级/);
+  const documents = interactive('research-documents', true);
+  const documentPage = documents();
+  button(documentPage, '新建文档').props.onClick();
+  assert.match(textOf(documentPage), /最近文档/);
+  for (const label of ['项目申报书', '专利技术交底书', '软件著作权材料']) assert.ok(button(documents(), label), label);
+  button(documents(), '软件著作权材料').props.onClick();
+  assert.ok(button(documents(), '从资料库选择 Word 模板'));
+  assert.ok(button(documents(), '打开工作副本'));
+  assert.match(textOf(render('research-ip')), /专利与软著/);
+
+  const slidePage = render('research-slides');
+  for (const label of ['选择团队 PPT 母版', '添加参考资料', '创建组会 PPT', '打开已有文件', '本地上传', '选用其他 PPT 模板']) {
+    assert.ok(button(slidePage, label), label);
+  }
+  assert.match(textOf(slidePage), /组会汇报/);
+
+  for (const id of ['research-contests', 'research-competitions']) {
+    const page = render(id);
+    assert.ok(button(page, '参赛文档'));
+    assert.ok(button(page, '参赛 PPT'));
+    assert.match(textOf(page), /赛事搜索/);
+  }
+  const contest = interactive('research-contests');
+  button(contest(), '参赛 PPT').props.onClick();
+  assert.match(textOf(contest()), /上传文件或模板/);
+  assert.ok(button(contest(), '从资料库选择 PPT 模板'));
+  button(contest(), '返回竞赛').props.onClick();
+  assert.match(textOf(contest()), /赛事搜索/);
+  assert.match(textOf(render('research-servers')), /添加服务器/);
+  const { runtime } = main.find(item => item.options.key === 'research-slides').options.inject();
+  const sessionDraft = { text: '已有会话草稿' };
+  const input = {
+    draftSnapshot: sessionDraft,
+    actions: { setDraft(value) { sessionDraft.text = value; }, persistDraft() {} },
+  };
+  host.ctx.sessions = { scope: () => ({ get: () => ({ input: { for: () => input } }) }) };
+  assert.equal(runtime.seed({ sessionId: 'slides-session' }, '另一份待带入草稿'), false);
+  assert.equal(sessionDraft.text, '已有会话草稿');
+  sessionDraft.text = '';
+  assert.equal(runtime.seed({ sessionId: 'slides-session' }, '另一份待带入草稿'), true);
+  assert.equal(sessionDraft.text, '另一份待带入草稿');
 
   // The component cannot silently replace the existing DSH brand or chat panel.
   assert.ok(!main.some(x => x.options.key === 'conversation'));

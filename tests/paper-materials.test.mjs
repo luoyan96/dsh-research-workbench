@@ -110,10 +110,17 @@ test('LaTeX project references persist, preserve source bytes and stay with the 
   assert.equal((await papers.list())[0].assistantReferences, undefined);
 
   const restarted = createPaperService({ root, connection });
-  // Bind reads wait for the persisted session map to finish restoring.
-  await new Promise(resolve => setTimeout(resolve, 20));
-  assert.equal(JSON.parse(restarted.prompt('paper-session')).researchPaper.references[0].name, item.name);
-  await restarted.dispose();
+  const reopenedServer = createServer((req, res) => restarted.handle(req, res));
+  await new Promise(resolve => reopenedServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const reopened = await fetch(`http://127.0.0.1:${reopenedServer.address().port}/research-workbench/api/papers/${project.id}/assistant`, { headers: cookies });
+    assert.equal(reopened.status, 200);
+    assert.equal((await reopened.json()).assistant.sessionId, 'paper-session');
+    assert.equal(JSON.parse(restarted.prompt('paper-session')).researchPaper.references[0].name, item.name);
+  } finally {
+    await new Promise(resolve => reopenedServer.close(resolve));
+    await restarted.dispose();
+  }
   assert.equal((await post('/references/remove', { revision: 1, referenceId: item.id })).status, 200);
   assert.deepEqual(JSON.parse(papers.prompt('paper-session')).researchPaper.references, []);
   await assert.rejects(readFile(prompt.references[0].path), { code: 'ENOENT' });

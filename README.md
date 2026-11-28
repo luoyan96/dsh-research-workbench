@@ -1,8 +1,15 @@
 # DSH Research Workbench · 科研成果工作台
 
-开发版支持直接从 DeepChat 个人或团队资料中选用 PPT、Word 模板，并把选中的参考资料复制到本次工作的目录。论文项目在「资料与 AI」里选取参考资料。文献可分别提供题录、已保存的阅读笔记和已缓存的 PDF。资料与模型会话按当前文档或论文项目绑定。
+科研工作台的四个侧栏入口为「论文」「文档写作」「PPT」「竞赛」。
 
-将 **项目书、PPT、论文、文献、专利与软著、CCF 截稿、科研竞赛和 SSH 服务器** 直接加入 DeepSeek Harness（DSH）左侧导航。插件采用 Cordis + Slots，使用 DSH 现有会话和工作区，不 Fork DSH、不替换品牌和主聊天界面。
+- **论文**默认打开文献库。可搜索 arXiv、打开收藏、阅读 PDF、保存阅读笔记及导出 BibTeX。团队论文可按原仓库路径、文件名和标题搜索，打开 PDF 时检查来源权限。「论文写作」打开本地 LaTeX 项目，「投稿工具」提供 CCF 截稿日历。
+- **文档写作**汇集项目书、专利与软著工作副本。「新建文档」选择类型后可选用 Word 模板或上传本地文件。最近列表可展开全部工作副本。
+- **PPT**的组会汇报从可访问的团队母版创建工作副本。也可选择其他模板、上传文件或打开已有 PPT。参考资料可标记到当前页，并在重新打开时查看。
+- **竞赛**提供赛事搜索、期限筛选和收藏。「参赛材料」使用相同的 Word 和 PPT 工作区。
+
+在工作副本或论文项目中使用「添加参考资料」，可多选个人资料、团队资料、文献题录、已保存的阅读笔记和 PDF。模板、选中的资料及来源信息随当前项目保存，模型会话只读取绑定项目的资料。兼容的 DeepChat 桌面版可从资料库直接带入所选文件，到组会 PPT、已有文档或已有论文项目。
+
+旧面板路由和 SSH 功能仍可通过原链接或工具使用。若数据中有早期结构化成果，文档和 PPT 页面会显示「历史草稿」，可从原记录导出 Word 或 PPTX。
 
 **v0.4.0** 将项目书、PPT、专利与软著改为「上传自己的文件或模板 → 实际页面预览 + AI 对话 → 保存下载」，内置 WPS / Office 协作、插件独立更新，并修复论文切换页面后编译状态和日志丢失。原件保留，AI 修改工作副本；模板库和实验室共享文件暂不提供。要求 DSH 0.2.1-rc.3 或兼容新版；本地 Office 文件流程需要 Windows 与可用的 WPS / Office。
 
@@ -78,7 +85,7 @@
 
 ## 已完成的功能
 
-| 左侧入口 | 可操作能力 | 文件 / 交付 |
+| 工作流 | 可操作能力 | 文件 / 交付 |
 |---|---|---|
 | **项目书** | 上传 DOCX/DOTX、原版式预览、原生 AI 对话、WPS 中继续编辑、保存下载 | Word `.docx` 与上传原件 |
 | **PPT 工作台** | 上传 PPTX/POTX、原版式逐页预览、AI 修改实际文件、保存下载 | **可编辑** `.pptx` 与上传原件 |
@@ -116,32 +123,34 @@
 
 ## 安装
 
-### 安装固定版本 v0.5.1
+### 安装固定版本 v0.7.0
 
 ```powershell
-dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.5.1"
+dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.7.0"
 dsh web
 ```
 
-Windows Desktop 使用的是 `desktop` Profile，请把 `--profile web` 换成 `--profile desktop`。
+独立运行的 Windows DeepSeek Harness 桌面版使用 `desktop` Profile。嵌入 DeepChat 的工作台使用当前 DeepChat 账号的 `web` Profile。
 
 如果之前装过旧版，请先**退出 DSH**，再执行：
 
 ```powershell
 dsh plugin --profile web remove dsh-research-workbench
-dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.5.1"
+dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.7.0"
 ```
 
 再次启动 DSH，Windows Desktop 建议完全退出并重开。如果浏览器界面未更新，可按 `Ctrl+Shift+R`。
 
 ### 从 GitHub Release 的 `.tgz` 安装
 
-在 [v0.5.1 Release](https://github.com/luoyan96/dsh-research-workbench/releases/tag/v0.5.1) 下载 `dsh-research-workbench-0.5.1.tgz`，退出 DSH 后安装：
+在 [v0.7.0 Release](https://github.com/luoyan96/dsh-research-workbench/releases/tag/v0.7.0) 下载 `dsh-research-workbench-0.7.0.tgz`，退出 DSH 后安装：
 
 ```powershell
 dsh plugin --profile web remove dsh-research-workbench
-dsh plugin --profile web add "$env:USERPROFILE\Downloads\dsh-research-workbench-0.5.1.tgz"
+dsh plugin --profile web add "$env:USERPROFILE\Downloads\dsh-research-workbench-0.7.0.tgz"
 ```
+
+从稳定版升级可在「插件 → 科研工作台 → 版本与更新」检查并确认安装。`0.7.0-preview.x` 的更新器只比较稳定版本号，需要手动安装。要让 DeepChat 显示完整的四项一级导航并支持从宿主资料库通过「用于…」带入文件，需要[宿主配套改动](https://github.com/luoyan96/personal-agent/pull/281)。
 
 ### npm 正式发布后
 

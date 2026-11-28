@@ -10,7 +10,7 @@ if (manifest.name !== 'dsh-research-workbench') throw new Error('Unexpected pack
 const src = await readFile(resolve(root, 'src/client.js'), 'utf8');
 if (!src.includes('window.__ModuleLoader__.load({')) throw new Error('Missing DSH browser module registration');
 await mkdir(resolve(root, 'lib/workbench'), { recursive: true });
-const files=['index.js','client.js','papers.js','workbench/content.js','workbench/office.js','workbench/office-import.js','workbench/tools.js','workbench/deadlines.js','workbench/updates.js','workbench/update-archive.js','workbench/native-office-activity.js','workbench/files.js','workbench/service-utils.js','workbench/competitions.js','workbench/servers.js','workbench/server-tools.js','workbench/ssh-credentials.js'];
+const files=['index.js','client.js','papers.js','workbench/content.js','workbench/office.js','workbench/office-import.js','workbench/tools.js','workbench/deadlines.js','workbench/updates.js','workbench/update-archive.js','workbench/native-office-activity.js','workbench/files.js','workbench/materials.js','workbench/paper-materials.js','workbench/service-utils.js','workbench/competitions.js','workbench/servers.js','workbench/server-tools.js','workbench/ssh-credentials.js'];
 await Promise.all(files.map(file=>copyFile(resolve(root, 'src',file),resolve(root,'lib',file))));
 const nativeOffice = await buildNativeOffice();
 await copyFile(resolve(root,'src/workbench/office-workspace.js'),resolve(root,'lib/workbench/office-workspace.js'));

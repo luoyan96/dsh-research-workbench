@@ -509,12 +509,12 @@
       // in browser localStorage (which would lose files on profile changes).
       const PAPER_API = '/research-workbench/api';
       const paperEndpoint = (id, suffix = '') => `/papers/${encodeURIComponent(id)}${suffix}`;
-      async function paperRequest(endpoint, options = {}) {
+      async function paperRequest(endpoint, { raw, multipart, ...options } = {}) {
         const response = await fetch(PAPER_API + endpoint, {
           credentials: 'same-origin',
           ...options,
           headers: {
-            ...(options.raw ? { 'content-type': 'application/octet-stream' } : options.body ? { 'content-type': 'application/json' } : {}),
+            ...(raw ? { 'content-type': 'application/octet-stream' } : options.body && !multipart ? { 'content-type': 'application/json' } : {}),
             ...options.headers,
           },
         });
@@ -534,6 +534,99 @@
         const file = props.file;
         const ext = file.slice(file.lastIndexOf('.') + 1).toUpperCase();
         return h('span', { className: 'drw-file-ext', 'aria-hidden': 'true' }, ext.slice(0, 3));
+      }
+
+      function PaperAssistant({ project, paperRuntime, runtime, conversationKey, SessionProvider, renderSlot }) {
+        const [assistant, setAssistant] = React.useState(null);
+        const [session, setSession] = React.useState(null);
+        const [sources] = React.useState(() => fileClient.createMaterialSources('reference'));
+        const [selection, setSelection] = React.useState([]);
+        const [busy, setBusy] = React.useState(false);
+        const [error, setError] = React.useState('');
+        const [attempt, setAttempt] = React.useState(0);
+        const [notice, setNotice] = React.useState('');
+        const active = React.useRef(true);
+        const inFlight = React.useRef(false);
+        const upload = React.useRef(null);
+        const endpoint = paperEndpoint(project.id, '/assistant');
+        useUpdateGuard('paper-assistant-' + project.id, selection.length > 0, busy);
+        React.useEffect(() => {
+          active.current = true;
+          const controller = new AbortController();
+          let held;
+          setError('');
+          void paperRuntime.ensureSession(project.id).then(async item => {
+            if (controller.signal.aborted) return;
+            setAssistant(item);
+            const reference = await runtime.retain(item, controller.signal);
+            if (controller.signal.aborted) { reference.release(); return; }
+            held = reference;
+            setSession(reference);
+          }).catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
+          return () => { controller.abort(); upload.current?.abort(); held?.release(); active.current = false; };
+        }, [project.id, attempt]);
+        async function updateReferences(remove) {
+          if (!assistant || inFlight.current || (!remove && !selection.length)) return;
+          inFlight.current = true;
+          const operation = new AbortController();
+          upload.current = operation;
+          setBusy(true); setError(''); setNotice('');
+          const headers = { 'x-research-workbench-paper': '1' };
+          try {
+            let data;
+            if (remove) {
+              data = await paperRequest(endpoint + '/references/remove', {
+                method: 'POST', headers, signal: operation.signal, body: JSON.stringify({ revision: assistant.revision, referenceId: remove }),
+              });
+            } else {
+              const form = new FormData();
+              form.set('revision', String(assistant.revision));
+              await fileClient.appendMaterialReferences(form, selection, operation.signal);
+              if (!active.current) return;
+              data = await paperRequest(endpoint + '/references', { method: 'POST', headers, signal: operation.signal, body: form, multipart: true });
+            }
+            if (!active.current) return;
+            setAssistant(data.assistant);
+            if (!remove) setSelection([]);
+            setNotice(remove ? '已从论文会话移除参考资料' : '参考资料已加入论文会话');
+          } catch (failure) {
+            if (active.current) setError(failure.message);
+            if (failure.code === 'CONFLICT') {
+              try {
+                const current = await paperRequest(endpoint);
+                if (active.current) setAssistant(current.assistant);
+              } catch { /* The original failure remains visible. */ }
+            }
+          } finally {
+            inFlight.current = false;
+            upload.current = null;
+            if (active.current) setBusy(false);
+          }
+        }
+        return h('div', { className: 'drw-paper-assistant' },
+          h('section', { className: 'drw-paper-assistant-materials', 'aria-label': '论文写作参考资料' },
+            assistant && h(fileClient.MaterialPicker, {
+              id: 'paper-materials-' + project.id, label: '选择参考资料', sources, selected: selection,
+              onChange: setSelection, disabled: busy || assistant.references.length >= 10, multiple: true, max: 10 - assistant.references.length,
+            }),
+            selection.length > 0 && h('button', { type: 'button', className: 'drw-paper-primary', disabled: busy,
+              onClick: () => void updateReferences() }, busy ? '正在加入…' : '加入论文会话'),
+            assistant?.references.length > 0 && h('ul', { className: 'drw-paper-assistant-references' },
+              assistant.references.map(item => h('li', { key: item.id },
+                h('span', { title: item.sourcePath }, item.label || item.name),
+                h('small', null, item.availability === 'metadata' ? '题录' : item.hasText ? '含提取文字' :
+                  item.name.toLowerCase().endsWith('.pdf') ? 'PDF · 无提取文字' : item.availability === 'text' ? '文本' : '文件'),
+                h('button', { type: 'button', disabled: busy, 'aria-label': '移除 ' + (item.label || item.name),
+                  onClick: () => void updateReferences(item.id) }, '移除')
+              ))
+            ),
+            error && h('p', { role: 'alert' }, error, !session && h('button', { type: 'button', onClick: () => setAttempt(value => value + 1) }, '重试连接')),
+            notice && h('p', { role: 'status' }, notice)
+          ),
+          session && SessionProvider ? h('div', { className: 'drw-paper-assistant-chat', inert: busy || undefined, 'aria-busy': busy || undefined },
+            h(SessionProvider, { session }, renderSlot(conversationKey, {}))
+          ) : !error && h('p', { role: 'status', className: 'drw-paper-assistant-wait' }, '正在连接论文写作会话…')
+        );
       }
 
       function PaperPage(props) {
@@ -561,6 +654,7 @@
         const [compileHistory, setCompileHistory] = React.useState([]);
         const [historyId, setHistoryId] = React.useState('');
         const [compileClock, setCompileClock] = React.useState(Date.now());
+        const [showAssistant, setShowAssistant] = React.useState(false);
         const compileRef = React.useRef(null);
         const historyEpoch = React.useRef(0);
         const historySelection = React.useRef('');
@@ -702,6 +796,20 @@
           setError('');
           try { await readIntoEditor(selected.id, name, epoch); }
           catch (e) { if (mounted.current) setError(e.message); }
+        }
+        async function reloadSource() {
+          const current = state.current;
+          if (!current.selected || !current.activeFile || savePending.current) return;
+          if (current.editor !== current.saved && !window.confirm('重新读取会丢弃未保存的改动，继续？')) return;
+          const epoch = ++selectionEpoch.current;
+          setBusy(true); setError('');
+          try {
+            const { files } = await paperRequest(paperEndpoint(current.selected.id));
+            if (!mounted.current || selectionEpoch.current !== epoch) return;
+            setFiles(files);
+            await readIntoEditor(current.selected.id, current.activeFile, epoch);
+          } catch (cause) { if (mounted.current) setError(cause.message); }
+          finally { if (mounted.current && selectionEpoch.current === epoch) setBusy(false); }
         }
         React.useEffect(() => {
           mounted.current = true;
@@ -924,6 +1032,7 @@
                       h('span',{className:dirty?'drw-paper-dirty':'drw-paper-muted'},dirty?'● 未保存':notice||'已保存')
                     ),
                     h('div',{className:'drw-paper-buttons'},
+                      showAssistant && activeFile && h('button',{type:'button',className:'drw-paper-button',onClick:()=>void reloadSource(),disabled:busy},'重新读取'),
                       activeFile && h('a',{className:'drw-paper-button',href:PAPER_API+paperEndpoint(selected.id,'/download?path='+encodeURIComponent(activeFile)),download:true,title:'下载磁盘上已保存的文件版本'},'下载源码'),
                       h('button',{type:'button',className:'drw-paper-button',disabled:!dirty||busy,onClick:()=>void saveCurrent()},'保存'),
                       compiling && h('button',{type:'button',className:'drw-paper-button',onClick:stopCompile},'停止编译'),
@@ -937,7 +1046,7 @@
                   ),
                   h('textarea',{className:'drw-paper-code',value:editor,spellCheck:false,'aria-label':'LaTeX 源码编辑器',
                     onChange:e=>{state.current.editor=e.target.value;setEditor(e.target.value);},
-                    disabled:!activeFile,placeholder:'打开或新建 tex 文件后开始编辑…'}),
+                    disabled:!activeFile||busy,placeholder:'打开或新建 tex 文件后开始编辑…'}),
                   h('div',{className:'drw-paper-bottom'},
                     h('span',null,engine?.available ? `Tectonic: ${engine.version||'已安装'}` : '未检测到 Tectonic（需要本机安装才能编译）'),
                     h('button',{type:'button',className:'drw-paper-link',onClick:()=>setShowLog(v=>!v)},showLog?'关闭日志':'查看编译日志')
@@ -952,13 +1061,16 @@
                 ),
                 h('div',{className:'drw-paper-preview'},
                   h('div',{className:'drw-paper-preview-header'},
-                    h('strong',null,'PDF 预览',hasPdf?'（上次成功编译）':''),
-                    hasPdf && h('div',{className:'drw-paper-buttons'},
-                      h('a',{href:pdfUrl,download:'main.pdf'},'下载 PDF'),
-                      h('a',{href:pdfUrl,target:'_blank',rel:'noopener noreferrer'},'新窗口打开')
+                    h('strong',null,showAssistant?'论文写作':hasPdf?'PDF 预览（上次成功编译）':'PDF 预览'),
+                    h('div',{className:'drw-paper-buttons'},
+                      h('button',{type:'button',className:'drw-paper-button','aria-pressed':showAssistant,disabled:busy,
+                        onClick:async()=>{if(showAssistant||await saveCurrent())setShowAssistant(value=>!value);}},showAssistant?'查看 PDF':'资料与 AI'),
+                      !showAssistant&&hasPdf&&h('a',{href:pdfUrl,download:'main.pdf'},'下载 PDF'),
+                      !showAssistant&&hasPdf&&h('a',{href:pdfUrl,target:'_blank',rel:'noopener noreferrer'},'新窗口打开')
                     )
                   ),
-                  hasPdf ? h('iframe',{title:'论文 PDF 预览',src:pdfUrl,className:'drw-paper-pdf'})
+                  showAssistant ? h(PaperAssistant,{...props,key:selected.id,project:selected}) :
+                    hasPdf ? h('iframe',{title:'论文 PDF 预览',src:pdfUrl,className:'drw-paper-pdf'})
                     : h('div',{className:'drw-paper-preview-empty'},
                         h(Icon,{name:'book',size:30}),
                         h('strong',null,compiling?'正在后台生成 PDF':compileJob?.error?'本次编译没有生成 PDF':'还没有编译结果'),
@@ -1213,6 +1325,20 @@
         .drw-paper-main{display:flex;flex:1;min-width:0;min-height:0;overflow:hidden;}
         .drw-paper-editor-layout{display:grid;grid-template-columns:minmax(330px,1fr) minmax(290px,1fr);height:100%;width:100%;min-width:0;min-height:0;}
         .drw-paper-source,.drw-paper-preview{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;}
+        .drw-paper-assistant{display:flex;flex:1;flex-direction:column;min-height:0}
+        .drw-paper-assistant-materials{display:grid;gap:8px;align-items:start;justify-items:start;max-height:45%;overflow:auto;padding:12px 15px;border-bottom:1px solid var(--dsw-alias-border-l3,#e4e4e4)}
+        .drw-paper-assistant-materials .drw-material-picker{width:100%}
+        .drw-paper-assistant-materials .drw-material-picker button{color:inherit;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l3,#ddd);border-radius:6px;padding:4px 8px}
+        .drw-paper-assistant-materials .drw-material-results button{padding:6px 8px;border-color:transparent}
+        .drw-paper-assistant-materials .drw-material-results button[aria-pressed=true]{border-color:#7289d3;background:var(--dsw-alias-bg-layer-1,#f7f8fa)}
+        .drw-paper-assistant-materials p,.drw-paper-assistant-wait{margin:0;font-size:12px}
+        .drw-paper-assistant-wait{padding:15px}
+        .drw-paper-assistant-references{display:grid;gap:3px;width:100%;list-style:none;margin:0;padding:0}
+        .drw-paper-assistant-references li{display:flex;align-items:center;gap:7px;min-width:0}
+        .drw-paper-assistant-references span{flex:1;overflow-wrap:anywhere}
+        .drw-paper-assistant-references small{color:var(--dsw-alias-label-secondary,#667085)}
+        .drw-paper-assistant-references button{padding:3px 6px;border:0;border-radius:4px;background:transparent;color:var(--dsw-alias-label-secondary,#667085)}
+        .drw-paper-assistant-chat{display:flex;flex:1;min-height:0;overflow:hidden}
         .drw-paper-source{border-right:1px solid var(--dsw-alias-border-l3,#ddd);}
         .drw-paper-toolbar,.drw-paper-preview-header{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:12px 15px;border-bottom:1px solid var(--dsw-alias-border-l3,#eee);min-height:55px;}
         .drw-paper-file-heading{display:flex;align-items:center;gap:8px;min-width:0;font-size:13px;}
@@ -1356,6 +1482,25 @@
       function apply(ctx) {
         nativeOfficeClient?.apply(ctx);
         const fileRuntime = fileClient.createRuntime(ctx);
+        const paperConnections = new Map();
+        const paperRuntime = {
+          ensureSession(id) {
+            const existing = paperConnections.get(id);
+            if (existing) return existing;
+            const endpoint = paperEndpoint(id, '/assistant');
+            const connecting = (async () => {
+              const { assistant } = await paperRequest(endpoint);
+              if (assistant.sessionId) return assistant;
+              const sessionId = await ctx.sessions.create({ cwd: assistant.directory });
+              const bound = await paperRequest(endpoint, {
+                method: 'POST', headers: { 'x-research-workbench-paper': '1' }, body: JSON.stringify({ sessionId }),
+              });
+              return bound.assistant;
+            })().finally(() => paperConnections.delete(id));
+            paperConnections.set(id, connecting);
+            return connecting;
+          },
+        };
         ctx.effect(() => {
           void updateRequest();
           const timer = setInterval(() => { void updateRequest(); }, 5000);
@@ -1378,20 +1523,21 @@
         ctx.slots.inject('main', function* registerMainPanels() {
           for (const panel of PANELS) {
             const filePanel = ['proposal', 'slides', 'ip'].includes(panel.kind);
+            const hasConversation = filePanel || panel.kind === 'paper';
             const conversationKey = panel.id + '.file-conversation';
             yield ctx.slots.register({
               name: 'main',
               key: panel.id,
-              ...(filePanel ? { children: { [conversationKey]: { kind: 'single', scope: 'session' } } } : {}),
+              ...(hasConversation ? { children: { [conversationKey]: { kind: 'single', scope: 'session' } } } : {}),
               inject: () => ({
                 panel,
                 useUpdateGuard,
-                ...(filePanel ? { runtime: fileRuntime, conversationKey } : {}),
+                ...(hasConversation ? { runtime: fileRuntime, paperRuntime, conversationKey } : {}),
                 onReturnChat: () => { ctx.layout.selectPanel(null); },
                 onOpenPanel: (id) => { ctx.layout.selectPanel(id); },
               }),
             }, panel.id === 'research-papers' ? PaperPage : panel.id === 'research-ccf' ? DeadlinePage : panel.kind === 'literature' ? researchClient.LiteraturePage : panel.kind === 'competitions' ? researchClient.CompetitionPage : panel.kind === 'servers' ? researchClient.ServersPage : fileClient.FileWorkspace);
-            if (filePanel) ctx.slots.inject(conversationKey, () => ctx.slots.register({ name: conversationKey, inject: () => ({ useUpdateGuard }) }, fileClient.BoundConversation));
+            if (hasConversation) ctx.slots.inject(conversationKey, () => ctx.slots.register({ name: conversationKey, inject: () => ({ useUpdateGuard }) }, fileClient.BoundConversation));
           }
         });
 

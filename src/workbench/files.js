@@ -6,6 +6,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { authorized } from '../papers.js';
 import { openOfficeZip, replaceOfficeXml } from './office-import.js';
 import { trackOfficeTransaction } from './native-office-activity.js';
+import { isMaterialName, parseMaterialsForm, readReferenceParts, referencePaths, REFERENCE_TOTAL_BYTES, storeReferences } from './materials.js';
 
 export const FILE_API = '/research-workbench/files';
 export const FILE_MAX_BYTES = 80 * 1024 * 1024;
@@ -19,7 +20,7 @@ export class FileError extends Error {
 }
 const fail = (status, code, message) => { throw new FileError(status, code, message); };
 function safeName(name) {
-  if (typeof name !== 'string' || !name || name.length > 160 || /[<>:"/\\|?*\x00-\x1f\x7f]/.test(name) || /[. ]$/.test(name) || name.startsWith('.') || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) fail(400, 'BAD_NAME', '文件名无效，请重命名后上传');
+  if (!isMaterialName(name)) fail(400, 'BAD_NAME', '文件名无效，请重命名后上传');
   if (!EXTENSIONS.has(path.extname(name).toLowerCase())) fail(400, 'BAD_TYPE', '请上传 DOCX、DOTX、PPTX 或 POTX 文件；旧版 DOC/PPT 请先在 WPS 中另存为新版格式');
   return name;
 }
@@ -93,8 +94,8 @@ export function createFileService(options = {}) {
   })();
   ready.catch(() => {});
   async function one(id) { await ready; folder(id); const item = cache.get(id); if (!item) fail(404, 'NOT_FOUND', '找不到上传的文件'); return item; }
-  const view = item => ({ ...item, events: item.events.map(event => ({ ...event })), preview: { ...item.preview }, officeAvailable: !!office });
-  async function upload(kind, name, bytes) {
+  const view = item => ({ ...item, references: referencePaths(item.directory, item.references), events: item.events.map(event => ({ ...event })), preview: { ...item.preview }, officeAvailable: !!office });
+  async function upload(kind, name, bytes, { references = [], templateSource } = {}) {
     await ready;
     if (!KINDS.has(kind)) fail(400, 'BAD_KIND', '内容类型无效');
     safeName(name); if (bytes.length > FILE_MAX_BYTES) fail(413, 'TOO_LARGE', '文件不能超过 80 MiB');
@@ -106,9 +107,14 @@ export function createFileService(options = {}) {
         path: path.join(home, 'work', checked.outputName), directory: path.join(home, 'work'), originalPath: path.join(home, 'original', name),
         originalSha: hash(bytes), originalBytes: bytes.length, savedSha: hash(checked.bytes), savedBytes: checked.bytes.length, savedAt: now(), sessionId: null,
         revision: 0, createdAt: now(), updatedAt: now(), preview: { status: 'empty', page: 1, total: null, revision: 0, error: '' }, events: [] };
+      if (templateSource === 'team' || templateSource === 'personal') item.templateSource = templateSource;
       await fs.writeFile(item.originalPath, bytes, { flag: 'wx' }); await fs.writeFile(item.path, checked.bytes, { flag: 'wx' });
-      journal(item, 'uploaded', checked.template ? '已保留模板原件，并创建可编辑工作副本' : '已保留上传原件，并创建工作副本');
+      item.references = await storeReferences(item.directory, references);
+      journal(item, 'uploaded', checked.template || item.templateSource ? '已保留模板原件，并创建可编辑工作副本' : '已保留上传原件，并创建工作副本');
       await persist(item); cache.set(id, item); return view(item);
+    } catch (error) {
+      await fs.rm(home, { recursive: true, force: true }).catch(() => {});
+      throw error;
     } finally { pending--; }
   }
   async function bind(id, sessionId, revision) {
@@ -203,7 +209,14 @@ export function createFileService(options = {}) {
   async function current(sessionId) { await ready; const id = sessionFiles.get(sessionId); return id ? view(await one(id)) : null; }
   function prompt(sessionId) {
     const item = cache.get(sessionFiles.get(sessionId));
-    return item ? JSON.stringify({ researchFile: { id: item.id, name: item.name, workingPath: item.path, originalPreserved: true, readOnly: !!item.readOnly, instruction: item.readOnly ? 'This working copy was opened read-only. Do not edit or retry an in-place save; tell the user to close the other Office window or upload a fresh working copy, then refresh to check again.' : 'Edit this working copy with research_office_*; preserve its existing layout. The uploaded original is a backup, never edit it. Read first, use explicit doc paths, and save before reporting completion.' } }).replaceAll('{{', '\\u007b\\u007b') : '';
+    if (!item) return '';
+    const references = referencePaths(item.directory, item.references);
+    return JSON.stringify({ researchFile: {
+      id: item.id, name: item.name, workingPath: item.path, originalPreserved: true, readOnly: !!item.readOnly,
+      ...(item.templateSource ? { templateSource: item.templateSource } : {}),
+      ...(references.length ? { references } : {}),
+      instruction: item.readOnly ? 'This working copy was opened read-only. Do not edit or retry an in-place save; tell the user to close the other Office window or upload a fresh working copy, then refresh to check again.' : 'Edit this working copy with research_office_*; preserve its existing layout. The uploaded original is a backup, never edit it. Read first, use explicit doc paths, and save before reporting completion.',
+    } }).replaceAll('{{', '\\u007b\\u007b');
   }
   async function download(id, original = false) {
     const item = await one(id), file = original ? item.originalPath : item.path;
@@ -223,6 +236,20 @@ export function createFileService(options = {}) {
         return send(res, 200, { ok: true, items: [...cache.values()].filter(item => item.kind === kind).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)).map(view) });
       }
       if (req.method === 'POST' && route[0] === 'upload' && route.length === 1) return send(res, 201, { ok: true, item: await upload(url.searchParams.get('kind'), url.searchParams.get('name'), await body(req, FILE_MAX_BYTES, false)) });
+      if (req.method === 'POST' && route[0] === 'start' && route.length === 1) {
+        const kind = url.searchParams.get('kind');
+        if (!KINDS.has(kind)) fail(400, 'BAD_KIND', '内容类型无效');
+        const form = await parseMaterialsForm(req, FILE_MAX_BYTES + REFERENCE_TOTAL_BYTES + 3 * 1024 * 1024);
+        const file = form.get('file'), templateSource = form.get('templateSource');
+        if (!(file instanceof File) || form.getAll('file').length !== 1 || ![null, 'team', 'personal'].includes(templateSource)) {
+          fail(400, 'BAD_TEMPLATE', '请选择一份有效的 PPT 文件或模板');
+        }
+        safeName(file.name);
+        if (file.size > FILE_MAX_BYTES) fail(413, 'TOO_LARGE', '文件不能超过 80 MiB');
+        const references = readReferenceParts(form);
+        const item = await upload(kind, file.name, Buffer.from(await file.arrayBuffer()), { references, templateSource });
+        return send(res, 201, { ok: true, item });
+      }
       const id = route[0], item = await one(id);
       if (req.method === 'GET' && route.length === 1) return send(res, 200, { ok: true, item: view(item) });
       if (req.method === 'POST' && route.length === 2) {
@@ -247,7 +274,7 @@ export function createFileService(options = {}) {
 }
 
 export function registerFileTools(ctx, files) {
-  return ctx.tools.register({ name: 'research_file_current', description: 'Read the Office working file bound to THIS research conversation. Returns its exact editable path and preserved-original status. Use research_office_* to read/edit/render/save it; never change the uploaded backup.',
+  return ctx.tools.register({ name: 'research_file_current', description: 'Read the Office working file bound to THIS research conversation and the selected reference files. Returns its exact editable path and preserved-original status. Use research_office_* to read/edit/render/save it; never change the uploaded backup or references.',
     parameters: { type: 'object', properties: {}, additionalProperties: false }, output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
-    async execute(_args, exec) { const item = await files.current(exec.agent?.session?.id); return JSON.stringify(item ? { id: item.id, name: item.name, path: item.path, app: item.app, originalPreserved: true, readOnly: !!item.readOnly } : { file: null, message: 'This session has no bound research working file.' }); } });
+    async execute(_args, exec) { const item = await files.current(exec.agent?.session?.id); return JSON.stringify(item ? { id: item.id, name: item.name, path: item.path, app: item.app, originalPreserved: true, readOnly: !!item.readOnly, references: item.references } : { file: null, message: 'This session has no bound research working file.' }); } });
 }

@@ -123,32 +123,34 @@
 
 ## 安装
 
-### 安装固定版本 v0.5.1
+### 安装固定版本 v0.7.0
 
 ```powershell
-dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.5.1"
+dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.7.0"
 dsh web
 ```
 
-Windows Desktop 使用的是 `desktop` Profile，请把 `--profile web` 换成 `--profile desktop`。
+独立运行的 Windows DeepSeek Harness 桌面版使用 `desktop` Profile。嵌入 DeepChat 的工作台使用当前 DeepChat 账号的 `web` Profile。
 
 如果之前装过旧版，请先**退出 DSH**，再执行：
 
 ```powershell
 dsh plugin --profile web remove dsh-research-workbench
-dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.5.1"
+dsh plugin --profile web add "github:luoyan96/dsh-research-workbench#v0.7.0"
 ```
 
 再次启动 DSH，Windows Desktop 建议完全退出并重开。如果浏览器界面未更新，可按 `Ctrl+Shift+R`。
 
 ### 从 GitHub Release 的 `.tgz` 安装
 
-在 [v0.5.1 Release](https://github.com/luoyan96/dsh-research-workbench/releases/tag/v0.5.1) 下载 `dsh-research-workbench-0.5.1.tgz`，退出 DSH 后安装：
+在 [v0.7.0 Release](https://github.com/luoyan96/dsh-research-workbench/releases/tag/v0.7.0) 下载 `dsh-research-workbench-0.7.0.tgz`，退出 DSH 后安装：
 
 ```powershell
 dsh plugin --profile web remove dsh-research-workbench
-dsh plugin --profile web add "$env:USERPROFILE\Downloads\dsh-research-workbench-0.5.1.tgz"
+dsh plugin --profile web add "$env:USERPROFILE\Downloads\dsh-research-workbench-0.7.0.tgz"
 ```
+
+从稳定版升级可在「插件 → 科研工作台 → 版本与更新」检查并确认安装。`0.7.0-preview.x` 的更新器只比较稳定版本号，需要手动安装。要让 DeepChat 显示完整的四项一级导航并支持从宿主资料库通过「用于…」带入文件，需要[宿主配套改动](https://github.com/luoyan96/personal-agent/pull/281)。
 
 ### npm 正式发布后
 

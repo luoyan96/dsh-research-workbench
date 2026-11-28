@@ -1,5 +1,11 @@
 # 版本发布说明
 
+## v0.7.0：科研工作台四入口（2026-11-28）
+
+- 科研侧栏统一为「论文」「文档写作」「PPT」「竞赛」。论文默认打开文献库，论文写作和 CCF 投稿工具各有页签。文档写作汇集项目书、专利和软著。竞赛材料使用共用的 Word 和 PPT 工作区。
+- 文档、论文写作、PPT 和竞赛材料共用参考资料选择。组会 PPT 单独选择团队母版，参考资料和页引用随工作副本保存。团队论文可用题名、文件名或仓库路径搜索，保留原仓库、相对路径和提交来源。
+- 在 Windows DeepChat 1.0.5 的配套候选版中实测升级前的收藏、PDF、阅读笔记和旧项目，并用两篇团队 Git PDF、一份个人笔记和团队母版创建组会 PPT。重开后核对来源和第一页引用，再将同一篇论文从资料库带入已有项目书。两份原件的 SHA-256 保持一致。实拍和宿主依赖见[插件 PR #5](https://github.com/luoyan96/dsh-research-workbench/pull/5)和[宿主 PR #281](https://github.com/luoyan96/personal-agent/pull/281)。
+
 ## v0.5.1：WPS 后台编辑与窗口清理（2026-11-16）
 
 修复文件工作台普通 AI 编辑、预览和下载期间 WPS 被显示、回合结束后仍遗留演示窗口的问题。本版基于 v0.5.0，使用独立 v0.5.1 标签和安装包；保留旧版标签及其资产。
@@ -64,16 +70,16 @@ DSH 0.2.1-rc.3 隔离环境验证了真实赛事源、中文搜索、收藏刷�
 
 ## 发布到 GitHub
 
-每个版本使用对应的不可覆盖标签及 tgz 资产。v0.5.1 的安装方式：
+每个版本使用对应的不可覆盖标签及 tgz 资产。独立 Windows DeepSeek Harness 桌面版的 v0.7.0 安装方式：
 
 ```powershell
 dsh plugin --profile desktop remove dsh-research-workbench
-dsh plugin --profile desktop add "github:luoyan96/dsh-research-workbench#v0.5.1"
+dsh plugin --profile desktop add "github:luoyan96/dsh-research-workbench#v0.7.0"
 ```
 
 请在 Windows DSH 安装新版本前完全退出客户端。项目数据位于 `~/.dsh/research-workbench`，不在安装包目录下，升级不会删除已有成果。旧版结构化草稿保留原数据和 API，新界面不自动迁移为 Office 文件。
 
-发布顺序：更新 package.json/package-lock 与说明 → 完整检查及打包校验 → PR CI 通过并合并 main → 在合并提交创建 `v0.5.1` → 创建 GitHub Release 并上传 `dsh-research-workbench-0.5.1.tgz` → 确认 GitHub 资产的 SHA-256 digest、大小与本地一致。GitHub Release 与 npm 发布分别执行；仓库当前的 npm Trusted Publisher 仍需包所有者配置，不因 GitHub 发版而触发。
+先更新 package.json、package-lock 和说明，完成检查与打包校验。PR 的 CI 通过后合并到 main，在合并提交创建对应版本标签和 GitHub Release，上传同版本的 tgz。验证 GitHub 返回的 SHA-256 摘要及大小与本地一致。npm 发布单独执行，Trusted Publisher 由包所有者配置。
 
 ## 第一次 npm 发布（仅包所有者操作）
 

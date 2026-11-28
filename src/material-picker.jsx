@@ -11,6 +11,7 @@ export const MATERIAL_SOURCE_LABELS = {
 };
 const EXTENT = { file: '原文件', text: '正文', metadata: '元数据' };
 const REPRESENTATION = { fulltext: '全文 PDF', metadata: '题录与元数据', notes: '笔记', text: '正文', original: '原文件' };
+const TEAM_GIT_READ_HELP = '团队 Git 单份直读上限为 20 MiB，Git LFS 原件需通过其他已授权来源选用。';
 
 export function materialSourceLocation(item) {
   const origin = item.provenance;
@@ -72,7 +73,22 @@ export function createMaterialSources(kind, extensions = [], allowedSources = []
   if (host && (!allowedSources.length || allowedSources.includes('team') || allowedSources.includes('personal'))) sources.push({
     label: '资料库',
     host, kind,
-    list: async () => filterList(await host.list({ kind, ...(extensions.length ? { extensions } : {}) })),
+    list: async () => {
+      let data;
+      try {
+        data = await host.list({ kind, ...(extensions.length ? { extensions } : {}) });
+      } catch (error) {
+        // Older desktop bridges accepted extension filters for templates only.
+        if (kind !== 'reference' || !extensions.length || !error?.message?.includes('模板格式无效')) throw error;
+        data = await host.list({ kind });
+      }
+      const warnings = data.warnings || [];
+      return filterList({
+        ...data,
+        warnings: warnings.filter(message => message !== TEAM_GIT_READ_HELP),
+        teamGitReadHelp: warnings.includes(TEAM_GIT_READ_HELP) ? TEAM_GIT_READ_HELP : '',
+      });
+    },
     read: id => host.read({ kind, id }),
   });
   if (kind === 'reference' && (!allowedSources.length || allowedSources.includes('literature') || allowedSources.includes('paper'))) sources.push({
@@ -89,7 +105,7 @@ export function createMaterialSources(kind, extensions = [], allowedSources = []
 }
 
 export function createTeamLiteratureSource() {
-  const [adapter] = createMaterialSources('reference', [], ['team']);
+  const [adapter] = createMaterialSources('reference', ['.pdf'], ['team']);
   if (!adapter) return null;
   return {
     ...adapter,
@@ -105,6 +121,13 @@ export function createTeamLiteratureSource() {
       return { ...data, items: [...items.values()] };
     },
   };
+}
+
+export function TeamGitReadHelp({ message }) {
+  return message ? <details className="drw-material-source-help">
+    <summary>团队 Git 原件读取说明</summary>
+    <p>{message}</p>
+  </details> : null;
 }
 
 export function createHandoffMaterials(pending) {
@@ -135,15 +158,20 @@ export function MaterialPicker({ id, label, sources, selected, onChange, multipl
     setResult(null);
     Promise.allSettled(sources.map(async adapter => {
       const data = await adapter.list(controller.signal);
-      return { items: data.items.map(item => ({ ...item, sourceAdapter: adapter })), warnings: data.warnings || [] };
+      return { ...data, items: data.items.map(item => ({ ...item, sourceAdapter: adapter })) };
     })).then(results => {
       if (controller.signal.aborted) return;
       const items = [], warnings = [];
+      let teamGitReadHelp = '';
       for (const [index, entry] of results.entries()) {
         if (entry.status === 'rejected') warnings.push(sources[index].label + '：' + entry.reason.message);
-        else { items.push(...entry.value.items); warnings.push(...entry.value.warnings); }
+        else {
+          items.push(...entry.value.items);
+          warnings.push(...(entry.value.warnings || []));
+          teamGitReadHelp ||= entry.value.teamGitReadHelp || '';
+        }
       }
-      setResult({ items: [...new Map(items.map(item => [materialSelectionKey(item), item])).values()], warnings });
+      setResult({ items: [...new Map(items.map(item => [materialSelectionKey(item), item])).values()], warnings, teamGitReadHelp });
     });
   }
   function togglePicker() {
@@ -190,6 +218,7 @@ export function MaterialPicker({ id, label, sources, selected, onChange, multipl
             {item.description ? <span title={item.description}>{item.description}</span> : null}
           </button></li>;
         })}</ul>}
+      {visible.some(item => item.provenance?.kind === 'team-git') ? <TeamGitReadHelp message={result?.teamGitReadHelp} /> : null}
       {multiple && selected.length >= max ? <p role="status">最多选择 {max} 份参考资料。</p> : null}
     </div> : null}
   </div>;

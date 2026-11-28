@@ -129,9 +129,24 @@ test('the picker discovers a team PDF once and reads incoming references plus a 
   const handoffId = 'staged';
   const template = { id: 'template', name: 'layout.pptx', source: 'team' };
   const calls = [];
+  const limitation = '团队 Git 单份直读上限为 20 MiB，Git LFS 原件需通过其他已授权来源选用。';
+  const warning = '团队 Git 资料过多，当前仅列出部分文件。';
+  const listRequests = [];
+  let legacyHost = false;
   const host = {
-    async list() {
-      return { items: [matching, { ...matching, id: 'team-catalog' }, { ...matching, id: 'other', source: 'personal', provenance: undefined }] };
+    async list({ kind, extensions }) {
+      assert.equal(kind, 'reference');
+      listRequests.push(extensions && [...extensions]);
+      if (legacyHost && extensions) throw Error('Error invoking bridge: 模板格式无效。');
+      return {
+        items: [matching, { ...matching, id: 'team-catalog' }, { ...matching, id: 'other', source: 'personal', provenance: undefined }],
+        warnings: [limitation, warning],
+      };
+    },
+    async read({ kind, id }) {
+      assert.equal(kind, 'reference');
+      assert.equal(id, 'team-catalog');
+      throw Error('无法取用「test.pdf」。请核对权限、文件版本或大小，再刷新后重试。');
     },
     async readMany() {
       assert.fail('Staged materials and the selected master must use one native confirmation');
@@ -144,12 +159,21 @@ test('the picker discovers a team PDF once and reads incoming references plus a 
   const src = await readFile(new URL('../src/material-picker.jsx', import.meta.url), 'utf8');
   const { code } = await transform(src, { format: 'cjs', loader: 'jsx' });
   const module = { exports: {} };
-  runInNewContext(code, { module, require: () => ({}), window: { __DSH_WORKBENCH_MATERIALS__: host } });
-  const { createHandoffMaterials, createTeamLiteratureSource, loadHostMaterials, materialSourceLocation, teamGitMaterialLink } = module.exports;
-  const { items } = await createTeamLiteratureSource().list();
+  const react = { createElement: (type, props, ...children) => ({ type, props, children }) };
+  runInNewContext(code, { module, require: () => react, window: { __DSH_WORKBENCH_MATERIALS__: host } });
+  const { createHandoffMaterials, createTeamLiteratureSource, loadHostMaterials, materialSourceLocation, teamGitMaterialLink, TeamGitReadHelp } = module.exports;
+  const { items, warnings, teamGitReadHelp } = await createTeamLiteratureSource().list();
+  assert.deepEqual(listRequests, [['.pdf']]);
+  assert.deepEqual([...warnings], [warning]);
+  assert.equal(teamGitReadHelp, limitation);
+  const help = TeamGitReadHelp({ message: teamGitReadHelp });
+  assert.equal(help.type, 'details');
+  assert.equal(help.props.open, undefined);
+  assert.equal(help.children[0].type, 'summary');
   assert.equal(items.length, 1);
   assert.equal(items[0].title, matching.title);
   assert.equal(items[0].representation, 'fulltext');
+  await assert.rejects(items[0].sourceAdapter.read(items[0].id), /无法取用「test\.pdf」/);
   assert.equal(teamGitMaterialLink(items[0]), repository + '/blob/' + revision + '/2026/test.pdf');
   assert.equal(teamGitMaterialLink({ provenance: { ...matching.provenance, repository: 'https://token@github.com/team/lab-library' } }), '');
   assert.equal(materialSourceLocation({ path: 'C:/workbench/reference/reading.md', provenance: note.origin }), note.origin.path);
@@ -158,4 +182,7 @@ test('the picker discovers a team PDF once and reads incoming references plus a 
   const read = loadHostMaterials([chosenTemplate, selected[0]]);
   assert.deepEqual(calls, [{ id: handoffId, selectionIds: [matching.id], selections: [{ id: template.id, kind: 'template' }] }]);
   assert.equal((await read).size, 2);
+  legacyHost = true;
+  assert.equal((await createTeamLiteratureSource().list()).items.length, 1);
+  assert.deepEqual(listRequests, [['.pdf'], ['.pdf'], undefined]);
 });

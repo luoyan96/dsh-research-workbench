@@ -108,6 +108,13 @@
 .drw-material-warnings {
   overflow-wrap: anywhere;
 }
+.drw-material-source-help {
+  color: var(--dsw-alias-label-secondary, #707986);
+  font-size: 12px;
+}
+.drw-material-source-help summary {
+  cursor: pointer;
+}
 
 .drw-file-materials {
   display: grid;

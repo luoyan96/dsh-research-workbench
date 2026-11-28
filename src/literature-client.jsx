@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { IconBooks, IconSearch, IconStar, IconDownload, IconX, IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import css from './literature-client.css';
-import { createTeamLiteratureSource, materialSelectionKey, materialSourceLocation, teamGitMaterialLink } from './material-picker.jsx';
+import { createTeamLiteratureSource, materialSelectionKey, materialSourceLocation, teamGitMaterialLink, TeamGitReadHelp } from './material-picker.jsx';
 export { css as literatureCss, IconBooks as LiteratureIcon };
 const BASE='/research-workbench/literature';
 async function api(route,body) {
@@ -169,6 +169,7 @@ function TeamLiterature({ index, onOpen }) {
         </div>
       </article>;
     })}</div>
+    {visible.length ? <TeamGitReadHelp message={result.teamGitReadHelp} /> : null}
   </div>;
 }
 

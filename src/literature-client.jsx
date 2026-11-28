@@ -9,15 +9,53 @@ async function api(route,body) {
 }
 const date=value=>value?value.slice(0,10):'日期未提供';
 const queryPath=(query,start,sort)=>'/search?'+new URLSearchParams({q:query,start:String(start),sort});
-function PdfReader({paper,onClose}) {
+function ReadingNote({paper,dirtyRef,useUpdateGuard}) {
+  const [saved,setSaved]=React.useState(null);
+  const [draft,setDraft]=React.useState('');
+  const [status,setStatus]=React.useState('');
+  const [error,setError]=React.useState('');
+  const [loading,setLoading]=React.useState(true);
+  const [saving,setSaving]=React.useState(false);
+  const [retry,setRetry]=React.useState(0);
+  dirtyRef.current=draft.trim()!==(saved?.content || '') || saving;
+  useUpdateGuard?.('literature-note-'+paper.id,dirtyRef.current,saving);
+  React.useEffect(()=>{
+    let active=true;
+    setLoading(true);setError('');
+    void api('/note?id='+encodeURIComponent(paper.id)).then(data=>{
+      if(active){setSaved(data.note);setDraft(data.note?.content || '');}
+    }).catch(e=>{if(active)setError(e.message);}).finally(()=>{if(active)setLoading(false);});
+    return()=>{active=false;dirtyRef.current=false;};
+  },[paper.id,retry]);
+  async function save(event) {
+    event.preventDefault();setSaving(true);setError('');setStatus('');
+    try {
+      const result=await api('/note',{id:paper.id,content:draft,revision:saved?.revision ?? null});
+      setSaved(result.note);setDraft(result.note?.content || '');setStatus(result.note?'笔记已保存，可在科研工作台添加为参考资料。':'已删除阅读笔记。');
+    } catch(e){setError(e.message);}
+    finally{setSaving(false);}
+  }
+  return <details className="drw-literature-text drw-literature-note">
+    <summary>阅读笔记{saved?' · 已保存':''}</summary>
+    <form onSubmit={save}>
+      <label>我的阅读笔记<textarea value={draft} onChange={event=>setDraft(event.target.value)} disabled={loading||saving} rows={4} maxLength={16000}/></label>
+      <button type="submit" disabled={loading||saving||!dirtyRef.current}>{saving?'正在保存…':'保存笔记'}</button>
+      {loading?<p role="status">正在读取笔记…</p>:null}
+      {status?<p role="status">{status}</p>:null}
+      {error?<p role="alert">{error} <button type="button" disabled={loading||saving} onClick={()=>{if(!dirtyRef.current || window.confirm('重新读取会丢弃未保存笔记，继续？'))setRetry(value=>value+1);}}>重新读取</button></p>:null}
+    </form>
+  </details>;
+}
+function PdfReader({paper,onClose,useUpdateGuard}) {
   const [status,setStatus]=React.useState('正在获取 PDF…'),[error,setError]=React.useState(''),[doc,setDoc]=React.useState(null),[page,setPage]=React.useState(1),[zoom,setZoom]=React.useState('fit'),[pageText,setPageText]=React.useState(''),[readerWidth,setReaderWidth]=React.useState(800);
-  const canvas=React.useRef(null),closeButton=React.useRef(null),dialog=React.useRef(null);
+  const canvas=React.useRef(null),closeButton=React.useRef(null),dialog=React.useRef(null),noteDirty=React.useRef(false);
+  const close=React.useCallback(()=>{if(!noteDirty.current || window.confirm('阅读笔记已修改，关闭并丢弃本次更改？'))onClose();},[onClose]);
   React.useEffect(()=>{const element=canvas.current.parentElement;const observer=new ResizeObserver(()=>setReaderWidth(element.clientWidth));observer.observe(element);return()=>observer.disconnect();},[]);
   React.useEffect(()=>{
     const previous=document.activeElement;closeButton.current?.focus();
-    const key=e=>{if(e.key==='Escape'){e.preventDefault();onClose();}if(e.key==='Tab'){const elements=[...dialog.current.querySelectorAll('button:not(:disabled),a[href],select,summary')];const first=elements[0],last=elements.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}};
+    const key=e=>{if(e.key==='Escape'){e.preventDefault();close();}if(e.key==='Tab'){const elements=[...dialog.current.querySelectorAll('button:not(:disabled),a[href],select,summary,textarea:not(:disabled)')].filter(element=>element.getClientRects().length);const first=elements[0],last=elements.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}};
     const el=dialog.current;el.addEventListener('keydown',key);return()=>{el.removeEventListener('keydown',key);previous?.focus?.();};
-  },[onClose]);
+  },[close]);
   React.useEffect(()=>{
     let stopped=false,timer,loadingTask;
     async function load(){
@@ -41,17 +79,19 @@ function PdfReader({paper,onClose}) {
     return()=>{stopped=true;render?.cancel();};
   },[doc,page,zoom,readerWidth]);
   return <div className="drw-literature-overlay"><section ref={dialog} className="drw-literature-reader" role="dialog" aria-modal="true" aria-labelledby="drw-pdf-title">
-    <header><div><h2 id="drw-pdf-title">{paper.title}</h2><p>arXiv:{paper.id} · 本地 PDF 阅读</p></div><button ref={closeButton} type="button" aria-label="关闭 PDF 阅读" onClick={onClose}><IconX size={19}/></button></header>
+    <header><div><h2 id="drw-pdf-title">{paper.title}</h2><p>arXiv:{paper.id} · 本地 PDF 阅读</p></div><button ref={closeButton} type="button" aria-label="关闭 PDF 阅读" onClick={close}><IconX size={19}/></button></header>
     <nav aria-label="PDF 阅读工具"><div><button type="button" aria-label="上一页 PDF" disabled={!doc||page<=1} onClick={()=>setPage(x=>x-1)}><IconChevronLeft size={17}/></button><span>{page} / {doc?.numPages||'—'}</span><button type="button" aria-label="下一页 PDF" disabled={!doc||page>=doc.numPages} onClick={()=>setPage(x=>x+1)}><IconChevronRight size={17}/></button><label>缩放<select value={zoom} onChange={e=>setZoom(e.target.value)}><option value="fit">适合宽度</option>{[.5,.75,1,1.25,1.5].map(x=><option key={x} value={x}>{x*100}%</option>)}</select></label></div><div><a href={paper.url} target="_blank" rel="noopener noreferrer">arXiv 原文 ↗</a>{doc?<a download href={BASE+'/pdf?download=1&id='+encodeURIComponent(paper.id)}>下载 PDF</a>:null}</div></nav>
     {error?<div role="alert" className="drw-extension-warning">{error}。可前往 arXiv 原文阅读。</div>:null}
     {status?<p role="status" className="drw-literature-status">{status}{!doc?'首次下载较慢，切换页面后仍会继续下载。':''}</p>:null}
     <div className="drw-literature-canvas"><canvas ref={canvas} role="img" aria-label={'文献 PDF 第 '+page+' 页'}/></div>
     {pageText?<details className="drw-literature-text"><summary>本页文字（可复制）</summary><p>{pageText}</p></details>:null}
+    <ReadingNote paper={paper} dirtyRef={noteDirty} useUpdateGuard={useUpdateGuard}/>
   </section></div>;
 }
 export function LiteraturePage(props) {
   const [tab,setTab]=React.useState('search'),[query,setQuery]=React.useState(''),[sort,setSort]=React.useState('relevance'),[result,setResult]=React.useState(null),[favorites,setFavorites]=React.useState([]),[busy,setBusy]=React.useState(false),[saving,setSaving]=React.useState(''),[error,setError]=React.useState(''),[notice,setNotice]=React.useState(''),[reader,setReader]=React.useState(null),[selected,setSelected]=React.useState([]),[filter,setFilter]=React.useState('');
   const mounted=React.useRef(true),epoch=React.useRef(0),mutation=React.useRef(false);
+  const closeReader=React.useCallback(()=>setReader(null),[]);
   props.useUpdateGuard?.('research-literature',false,busy||!!saving);
   async function search(value=query,start=0,order=sort){
     const run=++epoch.current;setBusy(true);setError('');setNotice('');setSelected([]);
@@ -73,6 +113,6 @@ export function LiteraturePage(props) {
     {!papers.length&&!busy?<div className="drw-extension-empty"><IconBooks size={38}/><h2>{tab==='favorites'?'还没有匹配的收藏':result?'没有找到文献':'从一篇论文开始'}</h2><p>{tab==='favorites'?'搜索后点击“收藏”，文献会保留在本机文献库里。':'可输入 attention、作者名、1706.03762，或 ti: / au: / cat: 高级查询。'}</p>{!result&&tab==='search'?<button type="button" onClick={()=>{setQuery('1706.03762');void search('1706.03762');}}>试搜 Attention Is All You Need</button>:null}</div>:null}
     {tab==='search'&&result?.papers.length?<nav className="drw-literature-pagination" aria-label="文献搜索分页"><button type="button" disabled={busy||!result.start} onClick={()=>void search(result.query,Math.max(0,result.start-20),result.sort)}>上一页</button><span>第 {Math.floor(result.start/20)+1} 页</span><button type="button" disabled={busy||result.start+20>=result.total||result.start>=1000} onClick={()=>void search(result.query,result.start+20,result.sort)}>下一页</button></nav>:null}
     <p className="drw-extension-footnote">当前支持 arXiv 预印本。搜索缓存 24 小时；收藏、引用与已下载 PDF 保存在本地。PDF 首次阅读需联网，最多 50 MB / 篇。BibTeX 保留 arXiv 来源与版本，不推断正式发表信息。</p>
-    {reader?<PdfReader key={reader.id} paper={reader} onClose={()=>setReader(null)}/>:null}
+    {reader?<PdfReader key={reader.id} paper={reader} onClose={closeReader} useUpdateGuard={props.useUpdateGuard}/>:null}
   </section>;
 }

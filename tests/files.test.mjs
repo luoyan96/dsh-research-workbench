@@ -172,3 +172,79 @@ test('HTTP uploads, previews and downloads require the authenticated local owner
   const malicious = await fetch(base + FILE_API + '/' + item.id + '/open', { method: 'POST', headers, body: JSON.stringify({ path: 'D:/private.docx' }) });
   assert.equal(malicious.status, 200, 'an unrecognized path field never changes the selected target');
 });
+
+test('starting a template preserves the exact original and binds only the selected references to its DSH session', async t => {
+  const { service, root } = await fixture(t), server = createServer((req, res) => service.handle(req, res));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const headers = { cookie: 'dsh-test-session=valid', 'x-research-workbench-files': '1', origin: base };
+  const url = base + FILE_API + '/start?kind=slides';
+  const bytes = await source('sample.pptx');
+  const pdf = Buffer.from('%PDF synthetic reference');
+  const text = '同名资料的另一份正文。';
+  const form = new FormData();
+  form.set('file', new Blob([bytes]), '组会汇报.pptx');
+  form.set('templateSource', 'team');
+  form.append('references', new Blob([pdf]), '文献.pdf');
+  form.append('referenceInfo', JSON.stringify({ source: 'literature', availability: 'file' }));
+  form.append('referenceText', 'Extracted finding from page 1.');
+  form.append('references', new Blob([text]), '摘要.md');
+  form.append('referenceInfo', JSON.stringify({ source: 'personal', availability: 'text' }));
+  form.append('referenceText', '');
+  form.append('references', new Blob(['Citation metadata']), '摘要.md');
+  form.append('referenceInfo', JSON.stringify({ source: 'paper', availability: 'metadata' }));
+  form.append('referenceText', '');
+  assert.equal((await fetch(url, { method: 'POST', body: form })).status, 403);
+  const response = await fetch(url, { method: 'POST', headers, body: form });
+  assert.equal(response.status, 201);
+  const { item } = await response.json();
+  assert.equal(item.originalName, '组会汇报.pptx');
+  assert.equal(item.templateSource, 'team');
+  assert.deepEqual(await fs.readFile(item.originalPath), bytes);
+  assert.deepEqual(await fs.readFile(item.path), bytes);
+  const [paper, note, metadata] = item.references;
+  assert.deepEqual(await fs.readFile(paper.path), pdf);
+  assert.equal(await fs.readFile(paper.textPath, 'utf8'), 'Extracted finding from page 1.');
+  assert.equal(await fs.readFile(note.path, 'utf8'), text);
+  assert.notEqual(note.path, metadata.path);
+  assert.equal(metadata.availability, 'metadata');
+  assert.equal(metadata.textPath, undefined);
+  await service.bind(item.id, 'presentation-session', item.revision);
+  const restored = createFileService({ root }); await restored.ready;
+  assert.deepEqual(JSON.parse(restored.prompt('presentation-session')).researchFile.references, item.references);
+  assert.equal(restored.prompt('another-session'), '');
+  const tools = [];
+  registerFileTools({ tools: { register(definition) { tools.push(definition); } } }, restored);
+  assert.deepEqual(JSON.parse(await tools[0].execute({}, { agent: { session: { id: 'presentation-session' } } })).references, item.references);
+  assert.equal(JSON.parse(await tools[0].execute({}, { agent: { session: { id: 'another-session' } } })).file, null);
+
+  form.append('references', new Blob(['script']), 'unsupported.cmd');
+  form.append('referenceInfo', JSON.stringify({ source: 'personal', availability: 'file' }));
+  form.append('referenceText', '');
+  assert.equal((await fetch(url, { method: 'POST', headers, body: form })).status, 400);
+  assert.equal((await service.list('slides')).length, 1, 'failed reference admission creates no working copy');
+
+  const invalidOffice = new FormData();
+  invalidOffice.set('file', new Blob([bytes]), '组会汇报.pptx');
+  invalidOffice.append('references', new Blob([bytes]), '伪装成文档.docx');
+  invalidOffice.append('referenceInfo', JSON.stringify({ source: 'personal', availability: 'file' }));
+  invalidOffice.append('referenceText', '');
+  const invalidOfficeResult = await fetch(url, { method: 'POST', headers, body: invalidOffice });
+  assert.equal(invalidOfficeResult.status, 400);
+  assert.equal((await invalidOfficeResult.json()).code, 'INVALID_OFFICE');
+  assert.equal((await fs.readdir(path.join(root, 'files'))).length, 1, 'a failed Office validation also removes the incomplete upload');
+
+  const word = new FormData();
+  const wordBytes = await source('sample.docx');
+  word.set('file', new Blob([wordBytes]), '研究方案.docx');
+  word.set('templateSource', 'personal');
+  for (const kind of ['proposal', 'ip']) {
+    const result = await fetch(base + FILE_API + '/start?kind=' + kind, { method: 'POST', headers, body: word });
+    assert.equal(result.status, 201);
+    const { item } = await result.json();
+    assert.equal(item.kind, kind);
+    assert.equal(item.templateSource, 'personal');
+    assert.deepEqual(await fs.readFile(item.path), wordBytes);
+  }
+});

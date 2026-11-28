@@ -129,26 +129,3 @@
   margin: 3px 0;
   overflow-wrap: anywhere;
 }
-
-.drw-file-workspace .drw-file-library-entry h2 {
-  font-size: 23px;
-}
-.drw-file-workspace .drw-file-library-entry .drw-file-drop {
-  flex-direction: row;
-  justify-content: flex-start;
-  flex-wrap: wrap;
-  min-height: 46px;
-  gap: 8px;
-  padding: 8px 12px;
-  text-align: left;
-}
-.drw-file-workspace .drw-file-library-entry .drw-file-drop svg {
-  margin-bottom: 0;
-}
-.drw-file-workspace .drw-file-library-entry .drw-file-drop strong {
-  font-size: 14px;
-}
-.drw-file-workspace .drw-file-library-entry .drw-file-drop span {
-  margin-left: auto;
-  font-size: 12px;
-}

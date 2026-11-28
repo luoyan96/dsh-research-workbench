@@ -1,5 +1,5 @@
 /*
- * DSH Research Workbench v0.5.1 — native sidebar and local file workspaces.
+ * DSH Research Workbench — native sidebar and local file workspaces.
  * This file is a prebuilt browser module: the exact DSH __ModuleLoader__ ABI
  * used by current client bundles. No DOM scraping or React duplication.
  */
@@ -17,15 +17,19 @@
       let researchClient = null;
       /* RESEARCH_EXTENSION_CLIENT */
 
-      const PANELS = Object.freeze([
-        { id:'research-proposals', kind:'proposal', order:20, title:'项目书', icon:'filetext', subtitle:'科技项目申报、可行性报告与中试平台建设' },
-        { id:'research-slides', kind:'slides', order:30, title:'PPT 工作台', icon:'presentation', subtitle:'科研组会、项目汇报和答辩演示文稿' },
-        { id:'research-papers', kind:'paper', order:40, title:'论文管理', icon:'book', subtitle:'本地 LaTeX 项目编辑与 Tectonic 编译' },
-        { id:'research-literature', kind:'literature', order:45, title:'文献', icon:'book', subtitle:'arXiv 搜索、收藏、PDF 阅读和 BibTeX 导出' },
-        { id:'research-ip', kind:'ip', order:50, title:'专利与软著', icon:'shield', subtitle:'专利技术交底和软件著作权申请材料' },
-        { id:'research-ccf', kind:'deadlines', order:60, title:'CCF 截稿', icon:'calendar', subtitle:'CCF A/B/C 会议投稿时间、分类与收藏' },
-        { id:'research-competitions', kind:'competitions', order:70, title:'科研竞赛', icon:'calendar', subtitle:'国际 AI、数据科学与学术挑战赛' },
-        { id:'research-servers', kind:'servers', order:80, title:'服务器', icon:'flask', subtitle:'SSH 连接、GPU 检测与远程实验任务' },
+      const SIDEBAR_PANELS = Object.freeze([
+        { id:'research-literature', page:'paper', section:'library', order:20, title:'论文', icon:'book' },
+        { id:'research-documents', page:'files', kind:'documents', order:30, title:'文档写作', icon:'filetext' },
+        { id:'research-slides', page:'files', kind:'slides', purpose:'group-meeting', order:40, title:'PPT', icon:'presentation' },
+        { id:'research-contests', page:'competitions', order:50, title:'竞赛' },
+      ]);
+      const PANELS = Object.freeze([...SIDEBAR_PANELS,
+        { id:'research-papers', page:'paper', section:'writing', title:'论文' },
+        { id:'research-ccf', page:'paper', section:'submission', title:'论文' },
+        { id:'research-proposals', page:'files', kind:'proposal', title:'项目书' },
+        { id:'research-ip', page:'files', kind:'ip', title:'专利与软著' },
+        { id:'research-competitions', page:'competitions', title:'竞赛' },
+        { id:'research-servers', page:'servers', title:'服务器' },
       ]);
 
       const SHAPES = Object.freeze({
@@ -79,6 +83,51 @@
         return h(Icon, { name: props.icon, size: props.size });
       }
 
+      const PAPER_SECTIONS = [
+        ['library', '文献库'],
+        ['writing', '论文写作'],
+        ['submission', '投稿工具'],
+      ];
+
+      function PaperHub(props) {
+        const [section, setSection] = React.useState(props.panel.section);
+        const saveBeforeLeaving = React.useRef(null);
+        const handoff = fileClient.useMaterialHandoff('existing-paper');
+        React.useEffect(() => {
+          if (handoff.pending) setSection('writing');
+        }, [handoff.pending?.id]);
+        async function openSection(next) {
+          if (section === next || (saveBeforeLeaving.current && !await saveBeforeLeaving.current())) return;
+          setSection(next);
+        }
+        const navigation = h('nav', { className:'drw-paper-nav', 'aria-label':'论文工作区' },
+          PAPER_SECTIONS.map(([id, label]) => h('button', {
+            key:id, type:'button', 'aria-current':section === id ? 'page' : undefined,
+            onClick:() => void openSection(id),
+          }, label))
+        );
+        const pageProps = { ...props, navigation };
+        if (section === 'writing') return h(PaperPage, { ...pageProps, saveBeforeLeaving, handoff });
+        if (section === 'submission') return h(DeadlinePage, pageProps);
+        return h(researchClient.LiteraturePage, pageProps);
+      }
+
+      function CompetitionHub(props) {
+        const [material, setMaterial] = React.useState(null);
+        const calendar = h(researchClient.CompetitionPage, {
+          ...props,
+          hidden: !!material,
+          onDocument: () => setMaterial({ kind:'proposal', purpose:'competition-document', title:'参赛文档' }),
+          onSlides: () => setMaterial({ kind:'slides', purpose:'competition-slides', title:'参赛 PPT' }),
+        });
+        return h(React.Fragment, null, calendar, material && h(fileClient.FileWorkspace, {
+          ...props,
+          panel: material,
+          onBack: () => setMaterial(null),
+          backLabel: '返回竞赛',
+        }));
+      }
+
       // DSH global main-panel contribution for proposals, editable slides,
       // and patent/software copyright materials. Files live on the Host.
       const ARTIFACT_API = '/research-workbench/content';
@@ -114,6 +163,36 @@
       const productLabels = { proposal: '项目书', slides: 'PPT', ip: '专利与软著' };
       const sectionLabel = kind => kind === 'slides' ? '幻灯片' : '章节';
       const textRows = (text, limit=28) => String(text || '').split('\n').slice(0,limit);
+
+      function ArchivedDrafts({ kinds }) {
+        const [items, setItems] = React.useState([]);
+        React.useEffect(() => {
+          let live = true;
+          Promise.allSettled(kinds.map(async kind => {
+            const data = await artifactRequest('/' + kind);
+            return data.items.map(item => ({ ...item, kind }));
+          })).then(results => {
+            if (live) setItems(results.flatMap(result => result.status === 'fulfilled' ? result.value : []));
+          });
+          return () => { live = false; };
+        }, [kinds]);
+        if (!items.length) return null;
+        return h('details', { className:'drw-file-archive' },
+          h('summary', null, '历史草稿'),
+          h('ul', null, items.map(item => h('li', { key:item.kind + ':' + item.id },
+            h('span', null, item.title),
+            h('a', { href:exportUrl(item.kind, item.id, item.kind === 'slides' ? 'pptx' : 'docx'), download:true },
+              item.kind === 'slides' ? '下载 PPTX' : '下载 Word')
+          )))
+        );
+      }
+
+      const ARCHIVED_DOCUMENT_KINDS = ['proposal', 'ip'];
+      const ARCHIVED_PRESENTATION_KINDS = ['slides'];
+      function OfficeHub(props) {
+        const kinds = props.panel.kind === 'documents' ? ARCHIVED_DOCUMENT_KINDS : ARCHIVED_PRESENTATION_KINDS;
+        return h(fileClient.FileWorkspace, props, h(ArchivedDrafts, { kinds }));
+      }
 
       // Only editing/activity flags leave this browser. Update operations are
       // owned by the Host, so switching panels does not lose their outcome.
@@ -555,9 +634,14 @@
           const controller = new AbortController();
           let held;
           setError('');
-          void paperRuntime.ensureSession(project.id).then(async item => {
+          const reading = paperRequest(endpoint);
+          void reading.then(data => {
+            if (!controller.signal.aborted) setAssistant(current =>
+              !current || current.revision <= data.assistant.revision ? data.assistant : current);
+          }).catch(() => { /* The session connection reports a service error when both requests fail. */ });
+          void paperRuntime.ensureSession(project.id, reading).then(async item => {
             if (controller.signal.aborted) return;
-            setAssistant(item);
+            setAssistant(current => !current || current.revision <= item.revision ? item : current);
             const reference = await runtime.retain(item, controller.signal);
             if (controller.signal.aborted) { reference.release(); return; }
             held = reference;
@@ -606,19 +690,23 @@
         return h('div', { className: 'drw-paper-assistant' },
           h('section', { className: 'drw-paper-assistant-materials', 'aria-label': '论文写作参考资料' },
             assistant && h(fileClient.MaterialPicker, {
-              id: 'paper-materials-' + project.id, label: '选择参考资料', sources, selected: selection,
+              id: 'paper-materials-' + project.id, label: '添加参考资料', sources, selected: selection,
               onChange: setSelection, disabled: busy || assistant.references.length >= 10, multiple: true, max: 10 - assistant.references.length,
             }),
             selection.length > 0 && h('button', { type: 'button', className: 'drw-paper-primary', disabled: busy,
               onClick: () => void updateReferences() }, busy ? '正在加入…' : '加入论文会话'),
             assistant?.references.length > 0 && h('ul', { className: 'drw-paper-assistant-references' },
-              assistant.references.map(item => h('li', { key: item.id },
-                h('span', { title: item.sourcePath }, item.label || item.name),
-                h('small', null, item.availability === 'metadata' ? '题录' : item.hasText ? '含提取文字' :
-                  item.name.toLowerCase().endsWith('.pdf') ? 'PDF · 无提取文字' : item.availability === 'text' ? '文本' : '文件'),
-                h('button', { type: 'button', disabled: busy, 'aria-label': '移除 ' + (item.label || item.name),
-                  onClick: () => void updateReferences(item.id) }, '移除')
-              ))
+              assistant.references.map(item => {
+                const location = fileClient.materialSourceLocation(item), link = fileClient.teamGitMaterialLink(item);
+                const representation = { fulltext:'全文 PDF', metadata:'题录', notes:'笔记', text:'正文', original:'原文件' }[item.representation] ||
+                  (item.availability === 'metadata' ? '题录' : item.availability === 'text' ? '正文' : '原文件');
+                return h('li', { key: item.id },
+                  h('div', null, h('strong', null, item.label || item.name), h('small', { className:'drw-file-reference-source' }, representation,
+                    location ? ' · ' : null, link ? h('a', { href:link, target:'_blank', rel:'noopener noreferrer' }, location) : location)),
+                  h('button', { type: 'button', disabled: busy, 'aria-label': '移除 ' + (item.label || item.name),
+                    onClick: () => void updateReferences(item.id) }, '移除')
+                );
+              })
             ),
             error && h('p', { role: 'alert' }, error, !session && h('button', { type: 'button', onClick: () => setAttempt(value => value + 1) }, '重试连接')),
             notice && h('p', { role: 'status' }, notice)
@@ -655,6 +743,7 @@
         const [historyId, setHistoryId] = React.useState('');
         const [compileClock, setCompileClock] = React.useState(Date.now());
         const [showAssistant, setShowAssistant] = React.useState(false);
+        const [assistantRefresh, setAssistantRefresh] = React.useState(0);
         const compileRef = React.useRef(null);
         const historyEpoch = React.useRef(0);
         const historySelection = React.useRef('');
@@ -663,6 +752,8 @@
         const mounted = React.useRef(true);
         const selectionEpoch = React.useRef(0);
         const uploadRef = React.useRef(null);
+        const handoffRequest = React.useRef(null);
+        const pendingHandoff = props.handoff?.pending;
         state.current = { selected, files, activeFile, editor, saved, sha };
         useUpdateGuard('papers', editor !== saved || !!newTitle.trim() || !!newFile.trim(), busy || compiling);
 
@@ -748,6 +839,47 @@
           }).finally(() => { if (savePending.current === pending) savePending.current = null; });
           savePending.current = pending;
           try { await pending; return true; } catch { return false; }
+        }
+        React.useEffect(() => {
+          const ref = props.saveBeforeLeaving;
+          if (!ref) return;
+          ref.current = saveCurrent;
+          return () => { ref.current = null; };
+        }, [props.saveBeforeLeaving]);
+        React.useEffect(() => () => handoffRequest.current?.abort(), []);
+        async function cancelHandoff() {
+          if (!pendingHandoff) return;
+          try { await props.handoff.clear(pendingHandoff.id); }
+          catch (failure) { if (mounted.current) setError(failure.message); }
+        }
+        async function openWithHandoff(id) {
+          if (!pendingHandoff) return openProject(id);
+          if (handoffRequest.current) return;
+          const operation = new AbortController(), { signal } = operation;
+          handoffRequest.current = operation;
+          setBusy(true); setError('');
+          const route = paperEndpoint(id, '/assistant'), form = new FormData();
+          try {
+            const [before, saved] = await Promise.all([
+              paperRequest(route, { signal }),
+              saveCurrent(),
+              fileClient.appendMaterialReferences(form, fileClient.createHandoffMaterials(pendingHandoff), signal),
+            ]);
+            if (!saved || signal.aborted) return;
+            form.set('revision', String(before.assistant.revision));
+            await paperRequest(route + '/references', {
+              method:'POST', headers:{ 'x-research-workbench-paper':'1' }, signal, body:form, multipart:true,
+            });
+            if (signal.aborted) return;
+            await cancelHandoff();
+            await openProject(id);
+            if (!signal.aborted) { setAssistantRefresh(value => value + 1); setShowAssistant(true); }
+          } catch (failure) {
+            if (!signal.aborted) setError(failure.message);
+          } finally {
+            handoffRequest.current = null;
+            if (!signal.aborted) setBusy(false);
+          }
         }
         async function readIntoEditor(id, name, epoch) {
           const item = await paperRequest(paperEndpoint(id, '/file?path=' + encodeURIComponent(name)));
@@ -976,26 +1108,28 @@
         const elapsed = compileJob ? Math.max(0, Math.floor(((compileJob.finishedAt ? Date.parse(compileJob.finishedAt) : compileClock) - Date.parse(compileJob.startedAt)) / 1000)) : 0;
         const compileLabel = compileJob ? ({ running: '后台编译中', succeeded: '编译成功', failed: '编译失败', cancelled: '编译已停止', interrupted: '上次编译已中断' }[compileJob.status] || compileJob.status) : '尚未编译';
         const pdfUrl = selected ? PAPER_API + paperEndpoint(selected.id,'/pdf?rev='+pdfRevision) : '';
-        return h('section', { className:'drw-paper', 'aria-label':'论文管理', 'data-research-panel':'research-papers' },
+        return h('section', { className:'drw-paper', 'aria-label':'论文写作', 'data-research-panel':'research-papers' },
           h('header', { className:'drw-paper-header' },
             h('div', { className:'drw-paper-title' },
-              h(Icon,{name:'book',size:22}),
-              h('div',null,h('h1',null,'论文管理'),h('p',null,'本地论文项目 · LaTeX 编辑 · Tectonic 编译'))
+              h('h1',null,'论文'),
+              props.navigation
             ),
             h('div',{className:'drw-paper-actions'},
               h('button',{type:'button',className:'drw-paper-button',onClick:async()=>{if(await saveCurrent())props.onReturnChat();}},'返回聊天')
             )
           ),
           error && h('div',{className:'drw-paper-error',role:'alert'},error),
+          pendingHandoff && h(fileClient.HandoffNotice, { pending:pendingHandoff, busy, onCancel:() => void cancelHandoff() },
+            h('p', null, '从左侧打开一个已有论文项目，将所选资料加入该项目。')),
           h('div',{className:'drw-paper-workspace'},
             h('aside',{className:'drw-paper-library'},
               h('div',{className:'drw-paper-group-title'},'论文项目',h('span',null,projects.length)),
               h('form',{onSubmit:createProject,className:'drw-paper-create'},
-                h('input',{type:'text','aria-label':'新论文项目名称',placeholder:'输入论文标题',value:newTitle,maxLength:120,onChange:e=>setNewTitle(e.target.value),disabled:busy}),
-                h('button',{type:'submit',disabled:busy||!newTitle.trim(),title:'新建论文'},'创建')
+                h('input',{type:'text','aria-label':'新论文项目名称',placeholder:'输入论文标题',value:newTitle,maxLength:120,onChange:e=>setNewTitle(e.target.value),disabled:busy||!!pendingHandoff}),
+                h('button',{type:'submit',disabled:busy||!!pendingHandoff||!newTitle.trim()},'新建论文')
               ),
               h('div',{className:'drw-paper-project-list'},
-                projects.map(p => h('button',{key:p.id,type:'button',className:'drw-paper-project'+(selected?.id===p.id?' is-active':''),onClick:()=>void openProject(p.id),disabled:busy},
+                projects.map(p => h('button',{key:p.id,type:'button',className:'drw-paper-project'+(selected?.id===p.id?' is-active':''),onClick:()=>void openWithHandoff(p.id),disabled:busy},
                   h('strong',null,p.title),h('small',null,new Date(p.updatedAt).toLocaleDateString())
                 ))
               ),
@@ -1022,8 +1156,8 @@
             ),
             h('div',{className:'drw-paper-main'},
               !selected ? h('div',{className:'drw-paper-empty'},
-                h('h2',null,loading?'正在加载本地论文项目…':'创建你的第一篇论文'),
-                h('p',null,loading?'': '在左侧输入论文标题并点击「创建」，自动生成 main.tex 和 references.bib。')
+                h('h2',null,loading?'正在加载本地论文项目…':projects.length?'选择论文项目':'暂无论文项目'),
+                !loading && h('p',null,projects.length?'从左侧打开已有论文，或新建论文。':'输入标题以新建论文。')
               ) : h('div',{className:'drw-paper-editor-layout'+(showLog?' has-compile-log':'')},
                 h('div',{className:'drw-paper-source'},
                   h('div',{className:'drw-paper-toolbar'},
@@ -1064,12 +1198,12 @@
                     h('strong',null,showAssistant?'论文写作':hasPdf?'PDF 预览（上次成功编译）':'PDF 预览'),
                     h('div',{className:'drw-paper-buttons'},
                       h('button',{type:'button',className:'drw-paper-button','aria-pressed':showAssistant,disabled:busy,
-                        onClick:async()=>{if(showAssistant||await saveCurrent())setShowAssistant(value=>!value);}},showAssistant?'查看 PDF':'资料与 AI'),
+                        onClick:async()=>{if(showAssistant||await saveCurrent())setShowAssistant(value=>!value);}},showAssistant?'查看 PDF':'添加参考资料'),
                       !showAssistant&&hasPdf&&h('a',{href:pdfUrl,download:'main.pdf'},'下载 PDF'),
                       !showAssistant&&hasPdf&&h('a',{href:pdfUrl,target:'_blank',rel:'noopener noreferrer'},'新窗口打开')
                     )
                   ),
-                  showAssistant ? h(PaperAssistant,{...props,key:selected.id,project:selected}) :
+                  showAssistant ? h(PaperAssistant,{...props,key:selected.id + ':' + assistantRefresh,project:selected}) :
                     hasPdf ? h('iframe',{title:'论文 PDF 预览',src:pdfUrl,className:'drw-paper-pdf'})
                     : h('div',{className:'drw-paper-preview-empty'},
                         h(Icon,{name:'book',size:30}),
@@ -1156,9 +1290,7 @@
         const dataTime=sourceTime&&!Number.isNaN(sourceTime.getTime())?sourceTime.toLocaleString('zh-CN',{hour12:false}):'未知';
         return h('section',{className:'drw-ccf-page',role:'region','aria-label':'CCF 投稿截止日历'},
           h('header',{className:'drw-ccf-header'},
-            h('div',null,h('div',{className:'drw-ccf-eyebrow'},'RESEARCH · CONFERENCE DEADLINES'),
-              h('h1',null,'CCF 投稿截止日历'),
-              h('p',null,'按等级、研究方向和截稿日期筛选会议；收藏你正在准备投稿的会议。')),
+            h('div',null,h('h1',null,'论文'),props.navigation),
             h('div',{className:'drw-ccf-actions'},
               h('button',{type:'button',disabled:loading,onClick:()=>void load(true)},loading?'更新中…':'更新日期'),
               h('button',{type:'button',onClick:()=>props.onReturnChat()},'返回聊天'))
@@ -1184,7 +1316,7 @@
             h('label',{className:'drw-ccf-favorite-toggle'},h('input',{type:'checkbox',checked:onlyFav,onChange:e=>setOnlyFav(e.target.checked)}),'仅看收藏')
           ),
           h('div',{className:'drw-ccf-databar'},
-            h('span',null,loading?'正在读取会议数据':`筛选结果 ${filtered.length} 条 · 数据更新于 ${dataTime}`),
+            h('span',null,loading?'正在读取 CCF 会议…':`CCF 会议 · ${filtered.length} 条${sourceTime ? ' · 更新于 ' + dataTime : ''}`),
             h('a',{href:'https://ccfddl.com/',target:'_blank',rel:'noopener noreferrer'},'查看含时区的社区截稿目录')),
           payload?.stale?h('div',{className:'drw-ccf-warning',role:'status'},'当前使用离线缓存，在线更新未成功。请核对会议官网。'):null,
           error?h('div',{className:'drw-ccf-warning',role:'alert'},error):null,
@@ -1205,21 +1337,21 @@
                   h('span',null,labelDays(days)),
                   h('small',null,'具体时间/时区请以官网为准')),
                 h('div',{className:'drw-ccf-links'},
-                  x.page?h('a',{href:x.page,target:'_blank',rel:'noopener noreferrer'},'会议详情 ↗'):h('span',null,'来源链接暂缺'))
+                  x.page?h('a',{href:x.page,target:'_blank',rel:'noopener noreferrer'},'会议详情'):h('span',null,'来源链接暂缺'))
               );
             })
           ),
           h('footer',{className:'drw-ccf-footnote'},
-            '日期与 CCF 分级来自 Conference Partner (myhuiban.com) 公开汇总；不是会议主办方的最终通知。',
-            '数据仅给出日期，没有精确时刻或 AoE/时区信息，正式投稿前务必点开详情并核对官方 CFP。',
-            '过期截稿默认隐藏，未公布的日期不会推算。')
+            '数据来源：Conference Partner。投稿前请核对会议官方 CFP。')
         );
       }
 
       const CSS = `
-        /* The built-in redundant More launcher is visually replaced by our CCF panel row. */
-        nav[class*="panelList"] button[aria-haspopup="menu"][aria-label="更多"],
-        nav[class*="panelList"] button[aria-haspopup="menu"][aria-label="More"]{display:none!important;}
+        .drw-paper-nav{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px;}
+        .drw-paper-nav button{border:1px solid transparent;border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary,#667085);font:inherit;min-height:33px;padding:5px 11px;cursor:pointer;}
+        .drw-paper-nav button:hover{background:var(--dsw-alias-bg-layer-2,#f3f5f8);}
+        .drw-paper-nav button[aria-current="page"]{background:var(--dsw-alias-bg-layer-2,#eef1f8);border-color:var(--dsw-alias-border-l3,#dce0e6);color:var(--dsw-alias-label-primary,#202733);font-weight:600;}
+        .drw-paper-nav button:focus-visible{outline:2px solid #526de5;outline-offset:2px;}
         /* Artifact studios: native DSH layout, no extra overlay or navigation shell. */
         .drw-artifact-workspace{display:grid;grid-template-columns:256px minmax(0,1fr);width:100%;height:100%;min-height:0;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#161a22);font-size:13px;}
         .drw-artifact-workspace *{box-sizing:border-box;}
@@ -1297,7 +1429,7 @@
         .drw-paper button{cursor:pointer;}
         .drw-paper button:disabled{cursor:not-allowed;opacity:.55;}
         .drw-paper-header{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:25px clamp(16px,3vw,40px) 16px;border-bottom:1px solid var(--dsw-alias-border-l3,#e7e7e7);flex:none;}
-        .drw-paper-title{display:flex;align-items:center;gap:12px;min-width:0;}
+        .drw-paper-title{display:flex;align-items:flex-start;flex-direction:column;min-width:0;}
         .drw-paper-title h1{font-size:20px;line-height:26px;margin:0;font-weight:600;}
         .drw-paper-title p{font-size:12px;color:var(--dsw-alias-label-secondary,#777);margin:3px 0 0;}
         .drw-paper-actions{display:flex;gap:8px;}
@@ -1484,12 +1616,12 @@
         const fileRuntime = fileClient.createRuntime(ctx);
         const paperConnections = new Map();
         const paperRuntime = {
-          ensureSession(id) {
+          ensureSession(id, reading) {
             const existing = paperConnections.get(id);
             if (existing) return existing;
             const endpoint = paperEndpoint(id, '/assistant');
             const connecting = (async () => {
-              const { assistant } = await paperRequest(endpoint);
+              const { assistant } = await reading;
               if (assistant.sessionId) return assistant;
               const sessionId = await ctx.sessions.create({ cwd: assistant.directory });
               const bound = await paperRequest(endpoint, {
@@ -1521,9 +1653,14 @@
 
         // DSH's root-scoped `main` is keyed; do not replace `conversation`.
         ctx.slots.inject('main', function* registerMainPanels() {
+          const components = {
+            paper: PaperHub,
+            files: fileClient.FileWorkspace,
+            competitions: CompetitionHub,
+            servers: researchClient.ServersPage,
+          };
           for (const panel of PANELS) {
-            const filePanel = ['proposal', 'slides', 'ip'].includes(panel.kind);
-            const hasConversation = filePanel || panel.kind === 'paper';
+            const hasConversation = panel.page !== 'servers';
             const conversationKey = panel.id + '.file-conversation';
             yield ctx.slots.register({
               name: 'main',
@@ -1536,7 +1673,7 @@
                 onReturnChat: () => { ctx.layout.selectPanel(null); },
                 onOpenPanel: (id) => { ctx.layout.selectPanel(id); },
               }),
-            }, panel.id === 'research-papers' ? PaperPage : panel.id === 'research-ccf' ? DeadlinePage : panel.kind === 'literature' ? researchClient.LiteraturePage : panel.kind === 'competitions' ? researchClient.CompetitionPage : panel.kind === 'servers' ? researchClient.ServersPage : fileClient.FileWorkspace);
+            }, panel.kind === 'documents' || panel.purpose === 'group-meeting' ? OfficeHub : components[panel.page]);
             if (hasConversation) ctx.slots.inject(conversationKey, () => ctx.slots.register({ name: conversationKey, inject: () => ({ useUpdateGuard }) }, fileClient.BoundConversation));
           }
         });
@@ -1544,16 +1681,15 @@
         // Side navigation owns the clickable row. This plugin only supplies
         // the entry metadata + icon and respects built-in panel ordering.
         ctx.slots.inject('sidebar.panellist', function* registerSidebarEntries() {
-          for (const panel of PANELS) {
+          for (const panel of SIDEBAR_PANELS) {
             yield ctx.slots.register({
               name: 'sidebar.panellist',
               id: panel.id,
               label: panel.title,
               order: panel.order,
             }, function ResearchSidebarIcon(props) {
-              if (panel.kind === 'competitions') return h(researchClient.CompetitionIcon, { size: props.size || 18 });
-              if (panel.kind === 'servers') return h(researchClient.ServerIcon, { size: props.size || 18 });
-              if (panel.kind === 'literature') return h(researchClient.LiteratureIcon, { size: props.size || 18 });
+              if (panel.page === 'competitions') return h(researchClient.CompetitionIcon, { size: props.size || 18 });
+              if (panel.page === 'paper') return h(researchClient.LiteratureIcon, { size: props.size || 18 });
               return h(PanelIcon, { icon: panel.icon, size: props.size });
             });
           }

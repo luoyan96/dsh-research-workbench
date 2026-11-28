@@ -10,6 +10,46 @@ export const MATERIAL_SOURCE_LABELS = {
   team: '团队资料', personal: '个人资料', literature: '文献工作台', paper: '论文草稿', local: '本地文件',
 };
 const EXTENT = { file: '原文件', text: '正文', metadata: '元数据' };
+const REPRESENTATION = { fulltext: '全文 PDF', metadata: '题录与元数据', notes: '笔记', text: '正文', original: '原文件' };
+
+export function materialSourceLocation(item) {
+  const origin = item.provenance;
+  if (origin?.kind === 'team-git') return origin.repository + ' / ' + origin.path;
+  return item.sourcePath || origin?.path || (/^(?:[a-z]:[\\/]|[\\/])/i.test(item.path || '') ? '' : item.path) || '';
+}
+
+export function teamGitMaterialLink(item) {
+  const origin = item.provenance;
+  if (origin?.kind !== 'team-git' || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(origin.revision)) return '';
+  const repository = /^(?:https:\/\/)?github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(origin.repository);
+  const segments = origin.path?.split('/') || [];
+  if (!repository || [repository[1], repository[2], ...segments].some(part =>
+    !part || part === '.' || part === '..' || /[\\\x00-\x1f\x7f]/.test(part))) return '';
+  return 'https://github.com/' + repository[1] + '/' + repository[2] + '/blob/' + origin.revision + '/' +
+    segments.map(encodeURIComponent).join('/');
+}
+
+export function materialSelectionKey(item) {
+  const origin = item.provenance;
+  if (!origin) return item.source + ':' + item.id;
+  return JSON.stringify([origin.kind, origin.repository, origin.path, origin.id, representationOf(item)]);
+}
+
+function representationOf(item, filename) {
+  if (item.availability === 'metadata') return 'metadata';
+  if (item.availability === 'file' && /\.pdf$/i.test(filename || item.provenance?.path || item.name)) return 'fulltext';
+  return item.representation || (item.availability === 'text' ? 'text' : 'original');
+}
+
+export function materialReferenceInfo(item, filename) {
+  const representation = representationOf(item, filename);
+  const provenance = item.provenance || (item.source === 'personal' && item.path ?
+    { kind: 'personal', path: item.path.replace(/\\/g, '/') } : undefined);
+  return {
+    source: item.source, availability: item.availability, representation, provenance,
+    label: (item.title || item.name)?.slice(0, 280), sourcePath: materialSourceLocation(item).slice(0, 1200),
+  };
+}
 
 async function localPaperResponse(route, signal) {
   const response = await fetch(PAPER_MATERIALS + route, { credentials: 'same-origin', signal });
@@ -20,24 +60,24 @@ async function localPaperResponse(route, signal) {
   return response;
 }
 
-export function createMaterialSources(kind, extensions = []) {
+export function createMaterialSources(kind, extensions = [], allowedSources = []) {
   const host = window.__DSH_WORKBENCH_MATERIALS__;
   const sources = [];
-  if (host) sources.push({
+  const filterList = data => ({
+    ...data,
+    items: data.items.filter(item =>
+      (!allowedSources.length || allowedSources.includes(item.source)) &&
+      (!extensions.length || extensions.some(extension => item.name.toLowerCase().endsWith(extension)))),
+  });
+  if (host && (!allowedSources.length || allowedSources.includes('team') || allowedSources.includes('personal'))) sources.push({
     label: '资料库',
     host, kind,
-    list: async () => {
-      const data = await host.list({ kind, ...(extensions.length ? { extensions } : {}) });
-      return !extensions.length ? data : {
-        ...data,
-        items: data.items.filter(item => extensions.some(extension => item.name.toLowerCase().endsWith(extension))),
-      };
-    },
+    list: async () => filterList(await host.list({ kind, ...(extensions.length ? { extensions } : {}) })),
     read: id => host.read({ kind, id }),
   });
-  if (kind === 'reference') sources.push({
+  if (kind === 'reference' && (!allowedSources.length || allowedSources.includes('literature') || allowedSources.includes('paper'))) sources.push({
     label: '文献与论文',
-    list: async signal => (await localPaperResponse('', signal)).json(),
+    list: async signal => filterList(await (await localPaperResponse('', signal)).json()),
     read: async (id, signal) => {
       const response = await localPaperResponse('/read?id=' + encodeURIComponent(id), signal);
       const encodedName = /filename\*=UTF-8''([^;]+)/i.exec(response.headers.get('content-disposition') || '')?.[1];
@@ -48,9 +88,39 @@ export function createMaterialSources(kind, extensions = []) {
   return sources;
 }
 
-const selectionKey = item => item.source + ':' + item.id;
+export function createTeamLiteratureSource() {
+  const [adapter] = createMaterialSources('reference', [], ['team']);
+  if (!adapter) return null;
+  return {
+    ...adapter,
+    async list(signal) {
+      const data = await adapter.list(signal);
+      signal?.throwIfAborted();
+      const items = new Map();
+      for (const item of data.items) {
+        if (item.provenance?.kind !== 'team-git' || !/\.pdf$/i.test(item.provenance.path) || item.availability !== 'file') continue;
+        const entry = { ...item, representation: 'fulltext', sourceAdapter: adapter };
+        items.set(materialSelectionKey(entry), entry);
+      }
+      return { ...data, items: [...items.values()] };
+    },
+  };
+}
 
-export function MaterialPicker({ id, label, sources, selected, onChange, multiple = false, disabled = false, max = 10 }) {
+export function createHandoffMaterials(pending) {
+  const host = window.__DSH_WORKBENCH_MATERIALS__;
+  if (!host?.readUseIn || !pending?.id || !Array.isArray(pending.items)) return [];
+  const sourceAdapter = {
+    host, kind: 'reference', handoffId: pending.id,
+    async read(id) {
+      const [reference] = await host.readUseIn({ id: pending.id, selectionIds: [id] });
+      return reference;
+    },
+  };
+  return pending.items.map(item => ({ ...item, sourceAdapter }));
+}
+
+export function MaterialPicker({ id, label, sources, selected, onChange, multiple = false, disabled = false, max = 10, empty = '没有符合条件的资料。' }) {
   const [expanded, setExpanded] = React.useState(false);
   const [query, setQuery] = React.useState('');
   const [source, setSource] = React.useState('');
@@ -73,7 +143,7 @@ export function MaterialPicker({ id, label, sources, selected, onChange, multipl
         if (entry.status === 'rejected') warnings.push(sources[index].label + '：' + entry.reason.message);
         else { items.push(...entry.value.items); warnings.push(...entry.value.warnings); }
       }
-      setResult({ items, warnings });
+      setResult({ items: [...new Map(items.map(item => [materialSelectionKey(item), item])).values()], warnings });
     });
   }
   function togglePicker() {
@@ -86,37 +156,37 @@ export function MaterialPicker({ id, label, sources, selected, onChange, multipl
   const sourceOptions = [...new Set(items.map(item => item.source))];
   const needle = query.trim().toLocaleLowerCase();
   const visible = items.filter(item => (!source || item.source === source) &&
-    (!needle || [item.name, item.path, item.description].some(value => value?.toLocaleLowerCase().includes(needle))));
-  const selectedKeys = new Set(selected.map(selectionKey));
+    (!needle || [item.name, item.title, materialSourceLocation(item), item.description].some(value => value?.toLocaleLowerCase().includes(needle))));
+  const selectedKeys = new Set(selected.map(materialSelectionKey));
   function toggle(item) {
-    const key = selectionKey(item);
-    if (selectedKeys.has(key)) onChange(selected.filter(value => selectionKey(value) !== key));
+    const key = materialSelectionKey(item);
+    if (selectedKeys.has(key)) onChange(selected.filter(value => materialSelectionKey(value) !== key));
     else if (!multiple) { onChange([item]); setExpanded(false); }
     else if (selected.length < max) onChange([...selected, item]);
   }
   return <div className="drw-material-picker">
     <button type="button" aria-expanded={expanded} aria-controls={id} disabled={disabled || !sources.length} onClick={togglePicker}>{label}</button>
-    {selected.length ? <ul className="drw-material-selected" aria-label="已选资料">{selected.map(item => <li key={selectionKey(item)}>
-      <span title={item.path || item.name}>{item.name}</span>
+    {selected.length ? <ul className="drw-material-selected" aria-label="已选资料">{selected.map(item => <li key={materialSelectionKey(item)}>
+      <span title={materialSourceLocation(item) || item.name}>{item.title || item.name}</span>
       <button type="button" aria-label={'移除 ' + item.name} disabled={disabled} onClick={() => toggle(item)}>×</button>
     </li>)}</ul> : null}
     {expanded ? <div id={id} className="drw-material-library" aria-label={label} aria-busy={!result || undefined}>
       <div className="drw-material-filters">
         <input type="search" aria-label="搜索资料" placeholder="搜索资料" value={query} onChange={event => setQuery(event.target.value)} />
-        <select aria-label="资料来源" value={source} onChange={event => setSource(event.target.value)}>
+        {sourceOptions.length > 1 || source ? <select aria-label="资料来源" value={source} onChange={event => setSource(event.target.value)}>
           <option value="">全部来源</option>
           {sourceOptions.map(value => <option key={value} value={value}>{MATERIAL_SOURCE_LABELS[value] || value}</option>)}
-        </select>
+        </select> : null}
         <button type="button" disabled={!result || disabled} onClick={load}>刷新</button>
       </div>
       {result?.warnings.length ? <ul className="drw-material-warnings" role="status">{result.warnings.map((message, index) => <li key={index}>{message}</li>)}</ul> : null}
-      {!result ? <p role="status">正在读取资料…</p> : !visible.length ? <p>没有符合条件的资料。</p> :
+      {!result ? <p role="status">正在读取资料…</p> : !visible.length ? <p>{query || source ? '没有符合条件的资料。' : empty}</p> :
         <ul className="drw-material-results">{visible.map(item => {
-          const key = selectionKey(item), checked = selectedKeys.has(key);
+          const key = materialSelectionKey(item), checked = selectedKeys.has(key), location = materialSourceLocation(item);
           return <li key={key}><button type="button" aria-pressed={checked} disabled={disabled || (multiple && !checked && selected.length >= max)} onClick={() => toggle(item)}>
-            <strong>{item.name}</strong>
-            <small>{MATERIAL_SOURCE_LABELS[item.source] || item.source} · {EXTENT[item.availability] || '原文件'}</small>
-            {item.path ? <span title={item.path}>{item.path}</span> : null}
+            <strong>{item.title || item.name}</strong>
+            <small>{MATERIAL_SOURCE_LABELS[item.source] || item.source} · {REPRESENTATION[representationOf(item)] || EXTENT[item.availability] || '原文件'}</small>
+            {location ? <span title={location}>{location}</span> : null}
             {item.description ? <span title={item.description}>{item.description}</span> : null}
           </button></li>;
         })}</ul>}
@@ -129,14 +199,23 @@ export async function loadHostMaterials(selected, signal) {
   const entries = selected.filter(item => item.sourceAdapter.host);
   const result = new Map();
   if (!entries.length) return result;
-  const host = entries[0].sourceAdapter.host;
-  if (entries.length === 1 && !host.readMany) {
+  signal?.throwIfAborted();
+  const { host } = entries[0].sourceAdapter;
+  const handoff = entries.filter(item => item.sourceAdapter.handoffId);
+  const handoffId = handoff[0]?.sourceAdapter.handoffId;
+  if (handoff.some(item => item.sourceAdapter.handoffId !== handoffId)) throw Error('请重新选择同一批带入资料');
+  if (entries.length === 1 && !handoffId && !host.readMany) {
     const item = entries[0];
     result.set(item, await item.sourceAdapter.read(item.id, signal));
+    signal?.throwIfAborted();
     return result;
   }
-  if (!host.readMany) throw Error('当前桌面资料服务无法一次读取多份资料');
-  const data = await host.readMany({ selections: entries.map(item => ({ kind: item.sourceAdapter.kind, id: item.id })) });
+  if (!handoffId && !host.readMany) throw Error('当前桌面资料服务无法一次读取多份资料');
+  const selections = entries.filter(item => !item.sourceAdapter.handoffId)
+    .map(item => ({ kind: item.sourceAdapter.kind, id: item.id }));
+  // The desktop host checks the click's user activation before opening its native confirmation.
+  const data = handoffId ? await host.readUseIn({ id: handoffId, selectionIds: handoff.map(item => item.id), selections }) :
+    await host.readMany({ selections });
   signal?.throwIfAborted();
   for (const item of entries) {
     const value = data.find(record => record.kind === item.sourceAdapter.kind && record.id === item.id);
@@ -198,10 +277,7 @@ export async function appendMaterialReferences(form, selected, signal, hostMater
       const text = /\.pdf$/i.test(name) ? await extractPdfText(bytes, signal) : '';
       signal?.throwIfAborted();
       form.append('references', new Blob([bytes]), name);
-      form.append('referenceInfo', JSON.stringify({
-        source: item.source, availability: item.availability,
-        label: item.name?.slice(0, 280), sourcePath: item.path?.slice(0, 500),
-      }));
+      form.append('referenceInfo', JSON.stringify(materialReferenceInfo(item, name)));
       form.append('referenceText', text);
     } catch (error) {
       throw Error(item.name + '：' + error.message, { cause: error });

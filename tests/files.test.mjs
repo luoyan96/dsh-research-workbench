@@ -186,6 +186,7 @@ test('starting a template preserves the exact original and binds only the select
   const form = new FormData();
   form.set('file', new Blob([bytes]), '组会汇报.pptx');
   form.set('templateSource', 'team');
+  form.set('purpose', 'group-meeting');
   form.append('references', new Blob([pdf]), '文献.pdf');
   form.append('referenceInfo', JSON.stringify({ source: 'literature', availability: 'file' }));
   form.append('referenceText', 'Extracted finding from page 1.');
@@ -201,6 +202,7 @@ test('starting a template preserves the exact original and binds only the select
   const { item } = await response.json();
   assert.equal(item.originalName, '组会汇报.pptx');
   assert.equal(item.templateSource, 'team');
+  assert.equal(item.purpose, 'group-meeting');
   assert.deepEqual(await fs.readFile(item.originalPath), bytes);
   assert.deepEqual(await fs.readFile(item.path), bytes);
   const [paper, note, metadata] = item.references;
@@ -212,7 +214,9 @@ test('starting a template preserves the exact original and binds only the select
   assert.equal(metadata.textPath, undefined);
   await service.bind(item.id, 'presentation-session', item.revision);
   const restored = createFileService({ root }); await restored.ready;
-  assert.deepEqual(JSON.parse(restored.prompt('presentation-session')).researchFile.references, item.references);
+  const { researchFile } = JSON.parse(restored.prompt('presentation-session'));
+  assert.deepEqual(researchFile.references, item.references);
+  assert.equal(researchFile.purpose, 'group-meeting');
   assert.equal(restored.prompt('another-session'), '');
   const tools = [];
   registerFileTools({ tools: { register(definition) { tools.push(definition); } } }, restored);
@@ -239,12 +243,18 @@ test('starting a template preserves the exact original and binds only the select
   const wordBytes = await source('sample.docx');
   word.set('file', new Blob([wordBytes]), '研究方案.docx');
   word.set('templateSource', 'personal');
-  for (const kind of ['proposal', 'ip']) {
+  for (const [kind, purpose] of [['proposal', 'project-proposal'], ['ip', 'patent-disclosure'], ['ip', 'software-copyright']]) {
+    word.set('purpose', purpose);
     const result = await fetch(base + FILE_API + '/start?kind=' + kind, { method: 'POST', headers, body: word });
     assert.equal(result.status, 201);
     const { item } = await result.json();
     assert.equal(item.kind, kind);
     assert.equal(item.templateSource, 'personal');
+    assert.equal(item.purpose, purpose);
     assert.deepEqual(await fs.readFile(item.path), wordBytes);
   }
+  word.set('purpose', 'group-meeting');
+  const mismatched = await fetch(base + FILE_API + '/start?kind=proposal', { method: 'POST', headers, body: word });
+  assert.equal(mismatched.status, 400);
+  assert.equal((await mismatched.json()).code, 'BAD_PURPOSE');
 });

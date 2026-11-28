@@ -198,7 +198,11 @@ test('browser module registers four sidebar workflows and retains every old main
   assert.equal(button(libraryPage, '文献库').props['aria-current'], 'page');
   assert.ok(button(libraryPage, '论文写作'));
   assert.ok(button(libraryPage, '投稿工具'));
-  assert.match(textOf(libraryPage), /搜索 arXiv 文献/);
+  const literatureTabs = flatten(libraryPage).filter(node => node?.props?.role === 'tab');
+  assert.equal(textOf(literatureTabs[0]), '助理推荐');
+  assert.equal(literatureTabs[0].props['aria-selected'], true);
+  assert.equal(textOf(literatureTabs[1]), '搜索文献');
+  assert.equal(literatureTabs[1].props['aria-selected'], false);
   button(libraryPage, '论文写作').props.onClick();
   assert.ok(button(paperHub(), '新建论文'));
   button(paperHub(), '投稿工具').props.onClick();

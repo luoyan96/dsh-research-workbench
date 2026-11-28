@@ -1,15 +1,93 @@
 import * as React from 'react';
-import { IconBooks, IconSearch, IconStar, IconDownload, IconX, IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
+import { IconBooks, IconSearch, IconStar, IconDownload, IconX, IconChevronLeft, IconChevronRight, IconRefresh } from '@tabler/icons-react';
 import css from './literature-client.css';
+import { hasRecommendationProvider, loadRecommendations } from './literature-recommendations.js';
 import { createTeamLiteratureSource, materialSelectionKey, materialSourceLocation, teamGitMaterialLink, TeamGitReadHelp } from './material-picker.jsx';
 export { css as literatureCss, IconBooks as LiteratureIcon };
 const BASE='/research-workbench/literature';
-async function api(route,body) {
-  const response=await fetch(BASE+route,{credentials:'same-origin',...(body===undefined?{}:{method:'POST',headers:{'content-type':'application/json','x-research-workbench-literature':'1'},body:JSON.stringify(body)})});
+async function api(route,body,signal) {
+  const response=await fetch(BASE+route,{credentials:'same-origin',signal,...(body===undefined?{}:{method:'POST',headers:{'content-type':'application/json','x-research-workbench-literature':'1'},body:JSON.stringify(body)})});
   const value=await response.json();if(!response.ok || !value.ok)throw Error(value.error||'文献服务暂不可用');return value;
 }
 const date=value=>value?value.slice(0,10):'日期未提供';
 const queryPath=(query,start,sort)=>'/search?'+new URLSearchParams({q:query,start:String(start),sort});
+const LITERATURE_TABS = [
+  ['recommendations', '助理推荐'],
+  ['search', '搜索文献'],
+  ['favorites', '我的收藏'],
+  ['team', '团队论文'],
+];
+const RECOMMENDATION_LABELS = { personal: '个人助理推荐', team: '团队推荐' };
+
+function useRecommendationFeed(active) {
+  const [data, setData] = React.useState(null);
+  const [loading, setLoading] = React.useState(true);
+  const [failed, setFailed] = React.useState(false);
+  const pending = React.useRef(null);
+  const load = React.useCallback(async (refresh = false) => {
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const next = await loadRecommendations({ refresh, signal: request.signal });
+      if (request.signal.aborted) return;
+      if (next.source === 'unavailable') setFailed(true);
+      else setData(next);
+    } catch {
+      if (!request.signal.aborted) setFailed(true);
+    } finally {
+      if (!request.signal.aborted) setLoading(false);
+    }
+  }, []);
+  React.useEffect(() => {
+    if (!active) return;
+    void load();
+    return () => pending.current?.abort();
+  }, [active, load]);
+  return { data, loading, failed, load };
+}
+
+function RecommendationControls({ feed, resolving, onSearch }) {
+  const { data, loading, failed, load } = feed;
+  const hasPapers = !!data?.items.length;
+  return <>
+    {hasRecommendationProvider() ? <div className="drw-literature-recommendation-controls">
+      <div>
+        {data?.directions.length ? <p>{data.directions.join(' · ')}</p> : null}
+        {data?.updatedAt ? <time dateTime={data.updatedAt}>{date(data.updatedAt)} 更新</time> : null}
+      </div>
+      <button type="button" onClick={() => void load(true)} disabled={loading || resolving}><IconRefresh size={16} aria-hidden="true"/>刷新推荐</button>
+    </div> : null}
+    {loading ? <p role="status" className="drw-literature-notice">{hasPapers ? '正在刷新推荐…' : '正在读取助理推荐…'}</p> : null}
+    {resolving ? <p role="status" className="drw-literature-notice">正在核对 arXiv 文献…</p> : null}
+    {(failed || data?.stale) && hasPapers ? <p role="status" className="drw-extension-warning">{failed ? '刷新推荐失败，当前显示上次读取的论文。' : '当前显示上次保存的推荐。'}</p> : null}
+    {!loading && !hasPapers ? <div className="drw-extension-empty">
+      <p role={failed ? 'alert' : undefined}>{failed ? '暂时无法读取助理推荐。' : '还没有收到个人助理推荐的论文。'}</p>
+      <button type="button" onClick={onSearch}><IconSearch size={16} aria-hidden="true"/>搜索文献</button>
+    </div> : null}
+  </>;
+}
+
+function PaperCard({ paper, sourceLabel, checked, onSelect, saved, saving, disabled, onOpen, onFavorite, onBibtex }) {
+  return <article className={'drw-literature-card' + (onSelect ? '' : ' drw-literature-recommendation-card')}>
+    {onSelect ? <input type="checkbox" aria-label={'选择 '+paper.title} checked={checked} onChange={event => onSelect(event.target.checked)}/> : null}
+    <div>
+      <div className="drw-literature-meta"><span>arXiv:{paper.id}</span><span>{date(paper.published)}</span>{paper.primaryClass ? <span>{paper.primaryClass}</span> : null}{sourceLabel ? <span className="drw-literature-recommendation-source">{sourceLabel}</span> : null}</div>
+      <h2>{paper.title}</h2>
+      <p className="drw-literature-authors">{paper.authors.slice(0,12).join(', ')}{paper.authors.length>12?' 等 '+paper.authors.length+' 位作者':''}</p>
+      {sourceLabel && paper.reason ? <p className="drw-literature-recommendation-reason">{paper.reason}</p> : null}
+      <details className="drw-literature-abstract"><summary>摘要</summary><p>{paper.summary || '暂无摘要'}</p></details>
+      <div className="drw-literature-card-actions">
+        <button type="button" className="drw-extension-primary" disabled={disabled} onClick={onOpen}>阅读 PDF</button>
+        <button type="button" disabled={disabled || !!saving} aria-label={(saved?'取消收藏 ':'收藏 ')+paper.title} aria-pressed={saved} onClick={onFavorite}><IconStar size={16} fill={saved?'currentColor':'none'}/>{saving===paper.id?'保存中…':saved?'已收藏':'收藏'}</button>
+        <button type="button" disabled={disabled} onClick={onBibtex}>BibTeX</button>
+        <a href={paper.url} target="_blank" rel="noopener noreferrer">arXiv 原文</a>
+      </div>
+    </div>
+  </article>;
+}
 function ReadingNote({paper,dirtyRef,useUpdateGuard}) {
   const [saved,setSaved]=React.useState(null);
   const [draft,setDraft]=React.useState('');
@@ -148,7 +226,7 @@ function TeamLiterature({ index, onOpen }) {
   const error = readError || index.error;
   const visible = result?.items.filter(item =>
     !term || [item.title, item.name, materialSourceLocation(item)].some(value => value?.toLocaleLowerCase().includes(term))) || [];
-  return <div className="drw-literature-team" id="drw-literature-team" role="tabpanel" aria-label="团队论文">
+  return <div className="drw-literature-team">
     <div className="drw-literature-team-search">
       <label>搜索团队论文<input type="search" placeholder="标题、文件名或仓库路径" value={query} onChange={event => setQuery(event.target.value)} /></label>
       <button type="button" onClick={() => { setReadError(''); load(); }} disabled={!available || !result}>刷新</button>
@@ -174,48 +252,129 @@ function TeamLiterature({ index, onOpen }) {
 }
 
 export function LiteraturePage(props) {
-  const [tab,setTab]=React.useState('search'),[query,setQuery]=React.useState(''),[sort,setSort]=React.useState('relevance'),[result,setResult]=React.useState(null),[favorites,setFavorites]=React.useState([]),[busy,setBusy]=React.useState(false),[saving,setSaving]=React.useState(''),[error,setError]=React.useState(''),[notice,setNotice]=React.useState(''),[reader,setReader]=React.useState(null),[selected,setSelected]=React.useState([]),[filter,setFilter]=React.useState('');
-  const mounted=React.useRef(true),epoch=React.useRef(0),mutation=React.useRef(false),tabTouched=React.useRef(false);
+  const [tab,setTab]=React.useState('recommendations'),[query,setQuery]=React.useState(''),[sort,setSort]=React.useState('relevance'),[result,setResult]=React.useState(null),[favorites,setFavorites]=React.useState([]),[busy,setBusy]=React.useState(false),[saving,setSaving]=React.useState(''),[error,setError]=React.useState(''),[searchError,setSearchError]=React.useState(''),[notice,setNotice]=React.useState(''),[reader,setReader]=React.useState(null),[selected,setSelected]=React.useState([]),[filter,setFilter]=React.useState('');
+  const [favoritesError, setFavoritesError] = React.useState('');
+  const [resolving, setResolving] = React.useState(false);
+  const mounted=React.useRef(true),epoch=React.useRef(0),mutation=React.useRef(false),searchRestored=React.useRef(false);
+  const recommendationAction = React.useRef(null);
+  const tabButtons = React.useRef({});
+  const feed = useRecommendationFeed(tab === 'recommendations');
   const team = useTeamPaperIndex();
   const closeReader=React.useCallback(()=>setReader(null),[]);
-  props.useUpdateGuard?.('research-literature',false,busy||!!saving);
+  props.useUpdateGuard?.('research-literature',false,busy||!!saving||resolving);
   async function search(value=query,start=0,order=sort){
-    const run=++epoch.current;setBusy(true);setError('');setNotice('');setSelected([]);
-    try{const data=await api(queryPath(value,start,order));if(mounted.current&&run===epoch.current){setResult(data);try{sessionStorage.setItem('dsh-rwb-literature-search',JSON.stringify({query:value,sort:order,start}));}catch{/* optional UI memory */}}}catch(e){if(mounted.current&&run===epoch.current)setError(e.message);}finally{if(mounted.current&&run===epoch.current)setBusy(false);}
+    const run=++epoch.current;setBusy(true);setSearchError('');setError('');setNotice('');setSelected([]);
+    try{const data=await api(queryPath(value,start,order));if(mounted.current&&run===epoch.current){setResult(data);try{sessionStorage.setItem('dsh-rwb-literature-search',JSON.stringify({query:value,sort:order,start}));}catch{/* optional UI memory */}}}catch(e){if(mounted.current&&run===epoch.current)setSearchError(e.message);}finally{if(mounted.current&&run===epoch.current)setBusy(false);}
   }
   React.useEffect(()=>{
     mounted.current=true;
-    let previous;
-    try{previous=JSON.parse(sessionStorage.getItem('dsh-rwb-literature-search')||'null');}catch{/* optional UI memory */}
     void api('/favorites').then(data=>{
       if(!mounted.current)return;
       setFavorites(data.papers);
-      if(!tabTouched.current&&!previous?.query&&data.papers.length)setTab('favorites');
-    }).catch(e=>{if(mounted.current)setError(e.message);});
-    if(previous?.query){setQuery(previous.query);setSort(previous.sort);void search(previous.query,previous.start,previous.sort);}
-    return()=>{mounted.current=false;++epoch.current;};
+    }).catch(e=>{if(mounted.current)setFavoritesError(e.message);});
+    return()=>{mounted.current=false;++epoch.current;recommendationAction.current?.abort();};
   },[]);
   function openTab(next){
-    tabTouched.current=true;
-    if(next==='team'&&tab!=='team')team.load();
-    setTab(next);setSelected([]);
+    if(next===tab)return;
+    if(tab==='recommendations'&&recommendationAction.current){
+      recommendationAction.current.abort();
+      recommendationAction.current=null;
+      setResolving(false);
+    }
+    if(next==='team')team.load();
+    if(next==='search'&&!searchRestored.current){
+      searchRestored.current=true;
+      let previous;
+      try{previous=JSON.parse(sessionStorage.getItem('dsh-rwb-literature-search')||'null');}catch{/* optional UI memory */}
+      if(previous?.query){setQuery(previous.query);setSort(previous.sort);void search(previous.query,previous.start,previous.sort);}
+    }
+    setTab(next);setSelected([]);setError('');setNotice('');
   }
-  async function toggle(paper){if(mutation.current)return;mutation.current=true;setSaving(paper.id);setError('');try{const saved=!favorites.some(x=>x.key===paper.key);const data=await api('/favorite',{id:paper.id,saved});if(mounted.current){setFavorites(data.papers);setNotice(saved?'已收藏到本地文献库':'已取消收藏');}}catch(e){if(mounted.current)setError(e.message);}finally{mutation.current=false;if(mounted.current)setSaving('');}}
+  function handleTabKeys(event, index) {
+    const last = LITERATURE_TABS.length - 1;
+    let target;
+    switch (event.key) {
+      case 'ArrowLeft': target = index === 0 ? last : index - 1; break;
+      case 'ArrowRight': target = index === last ? 0 : index + 1; break;
+      case 'Home': target = 0; break;
+      case 'End': target = last; break;
+      default: return;
+    }
+    event.preventDefault();
+    const [next] = LITERATURE_TABS[target];
+    openTab(next);
+    tabButtons.current[next]?.focus();
+  }
+  async function runPaperAction(paper, action) {
+    if (tab !== 'recommendations') {
+      await action(paper);
+      return;
+    }
+    if (recommendationAction.current) return;
+    const stored = favorites.find(item => item.id === paper.id) || result?.papers.find(item => item.id === paper.id);
+    if (stored) {
+      await action(stored);
+      return;
+    }
+    const request = new AbortController();
+    recommendationAction.current = request;
+    setResolving(true);
+    setError('');
+    try {
+      const data = await api(queryPath(paper.id, 0, 'relevance'), undefined, request.signal);
+      if (request.signal.aborted) return;
+      const resolved = data.papers.find(item => item.id === paper.id || (paper.id === paper.key && item.key === paper.key));
+      if (!resolved) throw Error('arXiv 未返回这篇论文，请打开 arXiv 原文查看。');
+      await action(resolved);
+    } catch (failure) {
+      if (!request.signal.aborted) setError(failure.message);
+    } finally {
+      if (!request.signal.aborted) {
+        recommendationAction.current = null;
+        setResolving(false);
+      }
+    }
+  }
+  async function toggle(paper){if(mutation.current)return;mutation.current=true;setSaving(paper.id);setError('');try{const saved=!favorites.some(x=>x.key===paper.key);const data=await api('/favorite',{id:paper.id,saved});if(mounted.current){setFavorites(data.papers);setFavoritesError('');setNotice(saved?'已收藏到本地文献库':'已取消收藏');}}catch(e){if(mounted.current)setError(e.message);}finally{mutation.current=false;if(mounted.current)setSaving('');}}
   async function downloadBib(ids){if(!ids.length)return;setError('');try{const response=await fetch(BASE+'/bibtex',{method:'POST',credentials:'same-origin',headers:{'content-type':'application/json','x-research-workbench-literature':'1'},body:JSON.stringify({ids})});if(!response.ok){const value=await response.json();throw Error(value.error);}const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download='references.bib';link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);setNotice('BibTeX 已导出');}catch(e){setError(e.message);}}
   const savedKeys=new Set(favorites.map(x=>x.key));
-  const papers=tab==='search'?result?.papers||[]:favorites.filter(x=>!filter.trim()||[x.title,...x.authors,x.id,...x.categories].join(' ').toLowerCase().includes(filter.trim().toLowerCase()));
+  const recommended = tab === 'recommendations';
+  const searching = tab === 'search' && busy;
+  const filterTerm = filter.trim().toLowerCase();
+  const papers = recommended ? feed.data?.items || [] : tab === 'search' ? result?.papers || [] :
+    favorites.filter(paper => !filterTerm || [paper.title, ...paper.authors, paper.id, ...paper.categories].join(' ').toLowerCase().includes(filterTerm));
   const selectedIds=selected.filter(id=>papers.some(x=>x.id===id));
-  return <section className="drw-extension-page drw-literature-page" aria-label="文献搜索与收藏">
-    <header className="drw-extension-heading"><div><h1>论文</h1>{props.navigation}</div><button type="button" onClick={props.onReturnChat}>返回聊天</button></header>
-    <div className="drw-literature-tabs" role="tablist" aria-label="文献视图"><button type="button" role="tab" aria-selected={tab==='search'} aria-controls="drw-literature-results" onClick={()=>openTab('search')}>搜索文献</button><button type="button" role="tab" aria-selected={tab==='favorites'} aria-controls="drw-literature-results" onClick={()=>openTab('favorites')}>我的收藏 <span>{favorites.length}</span></button><button type="button" role="tab" aria-selected={tab==='team'} aria-controls="drw-literature-team" onClick={()=>openTab('team')}>团队论文</button></div>
-    {tab==='team'?<TeamLiterature index={team} onOpen={setReader}/>:<>
-    {tab==='search'?<form className="drw-literature-search" onSubmit={e=>{e.preventDefault();void search();}}><label>搜索文献<input type="search" required minLength={2} maxLength={300} placeholder="关键词、论文标题、作者或 arXiv 编号" value={query} onChange={e=>setQuery(e.target.value)}/></label><label>排序<select value={sort} onChange={e=>setSort(e.target.value)}><option value="relevance">相关性</option><option value="submittedDate">最新提交</option><option value="lastUpdatedDate">最近更新</option></select></label><button className="drw-extension-primary" type="submit" disabled={busy||query.trim().length<2}><IconSearch size={17}/>{busy?'搜索中…':'搜索'}</button></form>:<label className="drw-literature-filter">筛选收藏<input type="search" placeholder="标题、作者或研究方向" value={filter} onChange={e=>setFilter(e.target.value)}/></label>}
-    {error?<div role="alert" className="drw-extension-warning">{error}</div>:null}{result?.stale&&tab==='search'?<div role="status" className="drw-extension-warning">{result.warning}</div>:null}{notice?<p role="status" className="drw-literature-notice">{notice}</p>:null}
-    {busy||papers.length ? <div className="drw-literature-toolbar"><span>{busy?'正在搜索 arXiv…':tab==='favorites'?papers.length+' 篇收藏':'共 '+result.total.toLocaleString()+' 条'}</span><div>{papers.length?<label><input type="checkbox" aria-label="选择本页全部文献" checked={selectedIds.length===papers.length} onChange={e=>setSelected(e.target.checked?papers.map(x=>x.id):[])}/>本页全选</label>:null}{selectedIds.length?<button type="button" onClick={()=>void downloadBib(selectedIds)}><IconDownload size={16}/>导出所选 ({selectedIds.length})</button>:tab==='favorites'&&favorites.length?<button type="button" onClick={()=>void downloadBib(favorites.map(x=>x.id))}>导出全部收藏</button>:null}</div></div>:null}
-    <div id="drw-literature-results" role="tabpanel" aria-label={tab==='search'?'搜索结果':'收藏文献'} aria-busy={busy} className="drw-literature-list">{papers.map(paper=><article key={paper.id} className="drw-literature-card"><input type="checkbox" aria-label={'选择 '+paper.title} checked={selectedIds.includes(paper.id)} onChange={e=>setSelected(current=>e.target.checked?[...current,paper.id]:current.filter(x=>x!==paper.id))}/><div><div className="drw-literature-meta"><span>arXiv:{paper.id}</span><span>{date(paper.published)}</span>{paper.primaryClass?<span>{paper.primaryClass}</span>:null}</div><h2>{paper.title}</h2><p className="drw-literature-authors">{paper.authors.slice(0,12).join(', ')}{paper.authors.length>12?' 等 '+paper.authors.length+' 位作者':''}</p><details className="drw-literature-abstract"><summary>摘要</summary><p>{paper.summary||'暂无摘要'}</p></details><div className="drw-literature-card-actions"><button type="button" className="drw-extension-primary" onClick={()=>setReader(paper)}>阅读 PDF</button><button type="button" disabled={!!saving} aria-label={(savedKeys.has(paper.key)?'取消收藏 ':'收藏 ')+paper.title} aria-pressed={savedKeys.has(paper.key)} onClick={()=>void toggle(paper)}><IconStar size={16} fill={savedKeys.has(paper.key)?'currentColor':'none'}/>{saving===paper.id?'保存中…':savedKeys.has(paper.key)?'已收藏':'收藏'}</button><button type="button" onClick={()=>void downloadBib([paper.id])}>BibTeX</button><a href={paper.url} target="_blank" rel="noopener noreferrer">arXiv 原文</a></div></div></article>)}</div>
-    {!papers.length&&!busy?<div className="drw-extension-empty"><h2>{tab==='favorites'?(favorites.length?'没有匹配的收藏':'暂无收藏'):(result?'没有找到文献':'搜索 arXiv 文献')}</h2><p>{tab==='favorites'?(favorites.length?'试试其他筛选关键词。':'在搜索结果中点击「收藏」添加文献。'):(result?'试试其他关键词、作者或 arXiv 编号。':'输入关键词、作者或 arXiv 编号。')}</p></div>:null}
+  const panelError = error || (tab === 'search' ? searchError : tab === 'favorites' ? favoritesError : '');
+  const paperPanel = <>
+    {recommended ? <RecommendationControls feed={feed} resolving={resolving} onSearch={() => { openTab('search'); tabButtons.current.search?.focus(); }} /> :
+      tab==='search'?<form className="drw-literature-search" onSubmit={e=>{e.preventDefault();void search();}}><label>搜索文献<input type="search" required minLength={2} maxLength={300} placeholder="关键词、论文标题、作者或 arXiv 编号" value={query} onChange={e=>setQuery(e.target.value)}/></label><label>排序<select value={sort} onChange={e=>setSort(e.target.value)}><option value="relevance">相关性</option><option value="submittedDate">最新提交</option><option value="lastUpdatedDate">最近更新</option></select></label><button className="drw-extension-primary" type="submit" disabled={busy||query.trim().length<2}><IconSearch size={17}/>{busy?'搜索中…':'搜索'}</button></form>:<label className="drw-literature-filter">筛选收藏<input type="search" placeholder="标题、作者或研究方向" value={filter} onChange={e=>setFilter(e.target.value)}/></label>}
+    {panelError?<div role="alert" className="drw-extension-warning">{panelError}</div>:null}{result?.stale&&tab==='search'?<div role="status" className="drw-extension-warning">{result.warning}</div>:null}{notice?<p role="status" className="drw-literature-notice">{notice}</p>:null}
+    {!recommended && (searching||papers.length) ? <div className="drw-literature-toolbar"><span>{searching?'正在搜索 arXiv…':tab==='favorites'?papers.length+' 篇收藏':'共 '+result.total.toLocaleString()+' 条'}</span><div>{papers.length?<label><input type="checkbox" aria-label="选择本页全部文献" checked={selectedIds.length===papers.length} onChange={e=>setSelected(e.target.checked?papers.map(x=>x.id):[])}/>本页全选</label>:null}{selectedIds.length?<button type="button" onClick={()=>void downloadBib(selectedIds)}><IconDownload size={16}/>导出所选 ({selectedIds.length})</button>:tab==='favorites'&&favorites.length?<button type="button" onClick={()=>void downloadBib(favorites.map(x=>x.id))}>导出全部收藏</button>:null}</div></div>:null}
+    {papers.length ? <div aria-busy={searching} className="drw-literature-list">
+      {papers.map(paper => <PaperCard key={paper.id} paper={paper}
+        sourceLabel={recommended ? RECOMMENDATION_LABELS[feed.data.source] : undefined}
+        checked={selectedIds.includes(paper.id)} onSelect={recommended ? undefined : checked => setSelected(current => checked ? [...current, paper.id] : current.filter(id => id !== paper.id))}
+        saved={savedKeys.has(paper.key)} saving={saving} disabled={recommended && resolving}
+        onOpen={() => void runPaperAction(paper, setReader)}
+        onFavorite={() => void runPaperAction(paper, toggle)}
+        onBibtex={() => void runPaperAction(paper, resolved => downloadBib([resolved.id]))}
+      />)}
+    </div> : null}
+    {!recommended&&!papers.length&&!searching?<div className="drw-extension-empty"><h2>{tab==='favorites'?(favorites.length?'没有匹配的收藏':'暂无收藏'):(result?'没有找到文献':'搜索 arXiv 文献')}</h2><p>{tab==='favorites'?(favorites.length?'试试其他筛选关键词。':'在搜索结果中点击「收藏」添加文献。'):(result?'试试其他关键词、作者或 arXiv 编号。':'输入关键词、作者或 arXiv 编号。')}</p></div>:null}
     {tab==='search'&&result?.papers.length?<nav className="drw-literature-pagination" aria-label="文献搜索分页"><button type="button" disabled={busy||!result.start} onClick={()=>void search(result.query,Math.max(0,result.start-20),result.sort)}>上一页</button><span>第 {Math.floor(result.start/20)+1} 页</span><button type="button" disabled={busy||result.start+20>=result.total||result.start>=1000} onClick={()=>void search(result.query,result.start+20,result.sort)}>下一页</button></nav>:null}
-    </>}
+  </>;
+  return <section className="drw-extension-page drw-literature-page" aria-label="文献库">
+    <header className="drw-extension-heading"><div><h1>论文</h1>{props.navigation}</div><button type="button" onClick={props.onReturnChat}>返回聊天</button></header>
+    <div className="drw-literature-tabs" role="tablist" aria-label="文献视图">
+      {LITERATURE_TABS.map(([id, label], index) => <button key={id} ref={element => { tabButtons.current[id] = element; }} type="button" role="tab"
+        id={'drw-literature-tab-'+id} aria-selected={tab===id} aria-controls={'drw-literature-'+id} tabIndex={tab===id?0:-1}
+        onClick={() => openTab(id)} onKeyDown={event => handleTabKeys(event, index)}>
+        {label}{id === 'favorites' ? <span>{favorites.length}</span> : null}
+      </button>)}
+    </div>
+    {LITERATURE_TABS.map(([id]) => <div key={id} id={'drw-literature-'+id} role="tabpanel" aria-labelledby={'drw-literature-tab-'+id} hidden={tab!==id}>
+      {tab===id ? id==='team' ? <TeamLiterature index={team} onOpen={setReader}/> : paperPanel : null}
+    </div>)}
     {reader?<PdfReader key={reader.id} paper={reader} material={reader.material} onClose={closeReader} useUpdateGuard={props.useUpdateGuard}/>:null}
   </section>;
 }

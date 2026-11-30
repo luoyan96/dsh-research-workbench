@@ -1,4 +1,5 @@
 const sources = new Set(['personal', 'team', 'none', 'unavailable']);
+const refreshFailureReasons = new Set(['model_unavailable', 'search_unavailable', 'refresh_unsupported', 'refresh_busy']);
 const arxivId = /^(?:\d{4}\.\d{4,5}|[a-z][a-z.-]*\/\d{7})(?:v[1-9]\d{0,3})?$/i;
 const invalid = () => new Error('Invalid literature recommendation data');
 
@@ -46,8 +47,9 @@ function normalizePaper(paper) {
 
 const recommendationProvider = () => globalThis.window?.__DSH_WORKBENCH_LITERATURE__;
 export const hasRecommendationProvider = () => typeof recommendationProvider()?.listRecommendations === 'function';
+export const canRefreshRecommendations = () => recommendationProvider()?.canRefresh === true;
 
-// The account-scoped provider prepares the feed. The browser only reads it.
+// The account-scoped provider owns both the published feed and manual refresh.
 export async function loadRecommendations({ refresh = false, signal } = {}) {
   signal?.throwIfAborted();
   const bridge = recommendationProvider();
@@ -56,7 +58,7 @@ export async function loadRecommendations({ refresh = false, signal } = {}) {
   const response = await bridge.listRecommendations({ refresh: refresh === true });
   signal?.throwIfAborted();
   if (!response || !sources.has(response.source) || !Array.isArray(response.items)) throw invalid();
-  const { source, stale, updatedAt } = response;
+  const { source, stale, updatedAt, reason } = response;
   if (stale !== undefined && typeof stale !== 'boolean') throw invalid();
   if ((source === 'none' || source === 'unavailable') && response.items.length) throw invalid();
 
@@ -74,5 +76,6 @@ export async function loadRecommendations({ refresh = false, signal } = {}) {
     items,
     ...(stale !== undefined && { stale }),
     ...(updatedAt !== undefined && { updatedAt: timestamp(updatedAt) }),
+    ...(refreshFailureReasons.has(reason) && { reason }),
   };
 }

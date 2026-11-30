@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { loadRecommendations } from '../src/literature-recommendations.js';
+import { canRefreshRecommendations, loadRecommendations } from '../src/literature-recommendations.js';
 
 test('the recommendation adapter supports clients without a provider', async () => {
+  assert.equal(canRefreshRecommendations(), false);
   assert.deepEqual(await loadRecommendations(), { source: 'none', directions: [], items: [] });
 });
 
@@ -21,6 +22,7 @@ test('a recommendation feed preserves provider order and builds canonical arXiv 
   } } };
   t.after(() => { delete globalThis.window; });
 
+  assert.equal(canRefreshRecommendations(), false);
   const feed = await loadRecommendations({ refresh: true });
   assert.equal(feed.source, 'personal');
   assert.deepEqual(feed.directions, ['Learning theory']);
@@ -34,6 +36,27 @@ test('a recommendation feed preserves provider order and builds canonical arXiv 
   assert.deepEqual(feed.items[0].authors, ['A. Author']);
   assert.equal(feed.items[0].reason, 'Matches direction');
   assert.equal(feed.items[0].summary.length, 24000);
+});
+
+test('a refresh-capable provider distinguishes search states and recognized failure reasons', async t => {
+  const empty = { source: 'team', directions: ['Vision'], items: [] };
+  const snapshot = { ...empty, updatedAt: '2025-02-10T00:00:00Z' };
+  let response = empty;
+  globalThis.window = { __DSH_WORKBENCH_LITERATURE__: {
+    canRefresh: true, listRecommendations: async () => response,
+  } };
+  t.after(() => { delete globalThis.window; });
+
+  assert.equal(canRefreshRecommendations(), true);
+  assert.deepEqual(await loadRecommendations(), empty);
+  response = snapshot;
+  assert.deepEqual(await loadRecommendations({ refresh: true }), snapshot);
+  for (const reason of ['model_unavailable', 'search_unavailable', 'refresh_unsupported', 'refresh_busy']) {
+    response = { ...snapshot, stale: true, reason };
+    assert.deepEqual(await loadRecommendations({ refresh: true }), response);
+  }
+  response = { ...snapshot, reason: 'new_server_reason' };
+  assert.deepEqual(await loadRecommendations({ refresh: true }), snapshot);
 });
 
 test('malformed feeds are rejected and cancelled loads are discarded', async t => {

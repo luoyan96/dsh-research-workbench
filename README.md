@@ -11,7 +11,7 @@
 
 旧面板路由和 SSH 功能仍可通过原链接或工具使用。若数据中有早期结构化成果，文档和 PPT 页面会显示「历史草稿」，可从原记录导出 Word 或 PPTX。
 
-助理推荐由 DeepChat 按当前账号提供。只读桥接 `window.__DSH_WORKBENCH_LITERATURE__.listRecommendations({ refresh })` 返回 `{ source, directions, items }`，可选 `updatedAt`、`stale`。`source` 可为 `personal`、`team`、`none` 或 `unavailable`，每条论文包含 arXiv `id`、`title`、`authors`，可附 `reason`、`summary` 和 `published`。打开推荐页和点击刷新都会重新读取已保存的结果。个人研究方向优先，有权访问的课题组方向作为后备。账号切换后，DeepChat 为新账号打开独立工作台。没有推荐时，可以直接进入搜索。
+助理推荐由 DeepChat 按当前账号提供。`window.__DSH_WORKBENCH_LITERATURE__.listRecommendations({ refresh })` 返回 `{ source, directions, items }`，可选 `updatedAt`、`stale` 和 `reason`。`source` 可为 `personal`、`team`、`none` 或 `unavailable`，每条论文包含 arXiv `id`、`title`、`authors`，可附推荐理由 `reason`、`summary` 和 `published`。打开推荐页读取已保存的结果。点击「刷新推荐」后，支持 `canRefresh: true` 的 DeepChat 桌面版按当前方向搜索并返回结果，旧版桌面继续读取已有结果。个人研究方向优先，有权访问的课题组方向作为后备。可在 DeepChat 的「我的 → 个人资料 → 我的研究方向」设置个人方向。完成搜索但没有匹配论文时，返回空列表和 `updatedAt`。刷新遇到问题时，`reason` 可为 `model_unavailable`、`search_unavailable`、`refresh_unsupported` 或 `refresh_busy`，仍适用的缓存附 `stale: true`。账号切换后，DeepChat 为新账号打开独立工作台。
 
 **v0.4.0** 将项目书、PPT、专利与软著改为「上传自己的文件或模板 → 实际页面预览 + AI 对话 → 保存下载」，内置 WPS / Office 协作、插件独立更新，并修复论文切换页面后编译状态和日志丢失。原件保留，AI 修改工作副本；模板库和实验室共享文件暂不提供。要求 DSH 0.2.1-rc.3 或兼容新版；本地 Office 文件流程需要 Windows 与可用的 WPS / Office。
 

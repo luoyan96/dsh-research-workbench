@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { IconBooks, IconSearch, IconStar, IconDownload, IconX, IconChevronLeft, IconChevronRight, IconRefresh } from '@tabler/icons-react';
 import css from './literature-client.css';
-import { hasRecommendationProvider, loadRecommendations } from './literature-recommendations.js';
+import { canRefreshRecommendations, hasRecommendationProvider, loadRecommendations } from './literature-recommendations.js';
 import { createTeamLiteratureSource, materialSelectionKey, materialSourceLocation, teamGitMaterialLink, TeamGitReadHelp } from './material-picker.jsx';
 export { css as literatureCss, IconBooks as LiteratureIcon };
 const BASE='/research-workbench/literature';
@@ -18,61 +18,89 @@ const LITERATURE_TABS = [
   ['team', '团队论文'],
 ];
 const RECOMMENDATION_LABELS = { personal: '个人助理推荐', team: '团队推荐' };
+const RECOMMENDATION_FAILURES = {
+  model_unavailable: '论文推荐暂时无法分析研究方向，请稍后重试。',
+  search_unavailable: 'arXiv 搜索暂不可用，请稍后重试。',
+  refresh_unsupported: '当前服务暂不支持搜索新推荐。',
+  refresh_busy: '已有推荐搜索在进行，请稍后重试。',
+};
 
 function useRecommendationFeed(active) {
   const [data, setData] = React.useState(null);
-  const [loading, setLoading] = React.useState(true);
-  const [failed, setFailed] = React.useState(false);
+  const [loading, setLoading] = React.useState('read');
+  const [failure, setFailure] = React.useState('');
   const pending = React.useRef(null);
-  const load = React.useCallback(async (refresh = false) => {
-    pending.current?.abort();
-    const request = new AbortController();
-    pending.current = request;
-    setLoading(true);
-    setFailed(false);
-    try {
-      const next = await loadRecommendations({ refresh, signal: request.signal });
-      if (request.signal.aborted) return;
-      if (next.source === 'unavailable') setFailed(true);
-      else setData(next);
-    } catch {
-      if (!request.signal.aborted) setFailed(true);
-    } finally {
-      if (!request.signal.aborted) setLoading(false);
-    }
+  const cancel = React.useCallback(() => {
+    pending.current?.controller.abort();
+    pending.current = null;
   }, []);
+  const load = React.useCallback(async (refresh = false) => {
+    if (pending.current?.refresh) return;
+    cancel();
+    const controller = new AbortController();
+    pending.current = { controller, refresh };
+    setLoading(refresh ? 'refresh' : 'read');
+    setFailure('');
+    const fallback = refresh ? '刷新推荐失败，请重试。' : '暂时无法读取助理推荐，请重试。';
+    try {
+      const next = await loadRecommendations({ refresh, signal: controller.signal });
+      if (controller.signal.aborted) return;
+      setData(next);
+      if (next.source === 'unavailable') setFailure(RECOMMENDATION_FAILURES[next.reason] || fallback);
+    } catch {
+      if (!controller.signal.aborted) setFailure(fallback);
+    } finally {
+      if (!controller.signal.aborted) {
+        pending.current = null;
+        setLoading(null);
+      }
+    }
+  }, [cancel]);
+  React.useEffect(() => cancel, [cancel]);
   React.useEffect(() => {
-    if (!active) return;
-    const reload = () => {
+    const reset = () => {
+      cancel();
       setData(null);
-      void load();
+      setFailure('');
+      if (active) void load();
+      else setLoading(null);
     };
-    reload();
-    window.addEventListener('dsh-workbench-literature-reset', reload);
-    return () => {
-      window.removeEventListener('dsh-workbench-literature-reset', reload);
-      pending.current?.abort();
-    };
-  }, [active, load]);
-  return { data, loading, failed, load };
+    window.addEventListener('dsh-workbench-literature-reset', reset);
+    if (active) void load();
+    return () => window.removeEventListener('dsh-workbench-literature-reset', reset);
+  }, [active, cancel, load]);
+  return { data, loading, failure, load };
 }
 
 function RecommendationControls({ feed, resolving, onSearch }) {
-  const { data, loading, failed, load } = feed;
+  const { data, loading, failure, load } = feed;
+  const hasProvider = hasRecommendationProvider();
+  const canRefresh = canRefreshRecommendations();
   const hasPapers = !!data?.items.length;
+  const staleMessage = data?.stale && !loading
+    ? RECOMMENDATION_FAILURES[data.reason] || '推荐尚未更新。' : '';
+  const warning = failure || staleMessage;
+  let emptyMessage = '还没有收到助理推荐的论文。';
+  if (hasProvider && data?.source === 'none') {
+    emptyMessage = '暂无可用的研究方向。请在 DeepChat 的「我的 → 个人资料 → 我的研究方向」中设置方向，再刷新推荐。';
+  } else if (data?.updatedAt) {
+    emptyMessage = data.stale ? '上次搜索未找到与研究方向匹配的论文。' : '本次搜索未找到与研究方向匹配的论文。';
+  } else if (canRefresh && data?.directions.length) {
+    emptyMessage = '点击「刷新推荐」，按研究方向搜索论文。';
+  }
   return <>
-    {hasRecommendationProvider() ? <div className="drw-literature-recommendation-controls">
+    {hasProvider ? <div className="drw-literature-recommendation-controls">
       <div>
         {data?.directions.length ? <p>{data.directions.join(' · ')}</p> : null}
         {data?.updatedAt ? <time dateTime={data.updatedAt}>{date(data.updatedAt)} 更新</time> : null}
       </div>
       <button type="button" onClick={() => void load(true)} disabled={loading || resolving}><IconRefresh size={16} aria-hidden="true"/>刷新推荐</button>
     </div> : null}
-    {loading ? <p role="status" className="drw-literature-notice">{hasPapers ? '正在刷新推荐…' : '正在读取助理推荐…'}</p> : null}
+    {loading ? <p role="status" className="drw-literature-notice">{loading === 'refresh' && canRefresh ? '正在按研究方向搜索论文…' : '正在读取助理推荐…'}</p> : null}
     {resolving ? <p role="status" className="drw-literature-notice">正在核对 arXiv 文献…</p> : null}
-    {(failed || data?.stale) && hasPapers ? <p role="status" className="drw-extension-warning">{failed ? '刷新推荐失败，当前显示上次读取的论文。' : '当前显示上次保存的推荐。'}</p> : null}
+    {warning ? <p role={hasPapers ? 'status' : 'alert'} className="drw-extension-warning">{warning}{hasPapers ? ' 当前显示上次保存的推荐。' : ''}</p> : null}
     {!loading && !hasPapers ? <div className="drw-extension-empty">
-      <p role={failed ? 'alert' : undefined}>{failed ? '暂时无法读取助理推荐。' : '还没有收到个人助理推荐的论文。'}</p>
+      {!failure ? <p>{emptyMessage}</p> : null}
       <button type="button" onClick={onSearch}><IconSearch size={16} aria-hidden="true"/>搜索文献</button>
     </div> : null}
   </>;
@@ -269,7 +297,7 @@ export function LiteraturePage(props) {
   const feed = useRecommendationFeed(tab === 'recommendations');
   const team = useTeamPaperIndex();
   const closeReader=React.useCallback(()=>setReader(null),[]);
-  props.useUpdateGuard?.('research-literature',false,busy||!!saving||resolving);
+  props.useUpdateGuard?.('research-literature',false,busy||!!saving||resolving||feed.loading==='refresh');
   async function search(value=query,start=0,order=sort){
     const run=++epoch.current;setBusy(true);setSearchError('');setError('');setNotice('');setSelected([]);
     try{const data=await api(queryPath(value,start,order));if(mounted.current&&run===epoch.current){setResult(data);try{sessionStorage.setItem('dsh-rwb-literature-search',JSON.stringify({query:value,sort:order,start}));}catch{/* optional UI memory */}}}catch(e){if(mounted.current&&run===epoch.current)setSearchError(e.message);}finally{if(mounted.current&&run===epoch.current)setBusy(false);}
@@ -358,7 +386,7 @@ export function LiteraturePage(props) {
       tab==='search'?<form className="drw-literature-search" onSubmit={e=>{e.preventDefault();void search();}}><label>搜索文献<input type="search" required minLength={2} maxLength={300} placeholder="关键词、论文标题、作者或 arXiv 编号" value={query} onChange={e=>setQuery(e.target.value)}/></label><label>排序<select value={sort} onChange={e=>setSort(e.target.value)}><option value="relevance">相关性</option><option value="submittedDate">最新提交</option><option value="lastUpdatedDate">最近更新</option></select></label><button className="drw-extension-primary" type="submit" disabled={busy||query.trim().length<2}><IconSearch size={17}/>{busy?'搜索中…':'搜索'}</button></form>:<label className="drw-literature-filter">筛选收藏<input type="search" placeholder="标题、作者或研究方向" value={filter} onChange={e=>setFilter(e.target.value)}/></label>}
     {panelError?<div role="alert" className="drw-extension-warning">{panelError}</div>:null}{result?.stale&&tab==='search'?<div role="status" className="drw-extension-warning">{result.warning}</div>:null}{notice?<p role="status" className="drw-literature-notice">{notice}</p>:null}
     {!recommended && (searching||papers.length) ? <div className="drw-literature-toolbar"><span>{searching?'正在搜索 arXiv…':tab==='favorites'?papers.length+' 篇收藏':'共 '+result.total.toLocaleString()+' 条'}</span><div>{papers.length?<label><input type="checkbox" aria-label="选择本页全部文献" checked={selectedIds.length===papers.length} onChange={e=>setSelected(e.target.checked?papers.map(x=>x.id):[])}/>本页全选</label>:null}{selectedIds.length?<button type="button" onClick={()=>void downloadBib(selectedIds)}><IconDownload size={16}/>导出所选 ({selectedIds.length})</button>:tab==='favorites'&&favorites.length?<button type="button" onClick={()=>void downloadBib(favorites.map(x=>x.id))}>导出全部收藏</button>:null}</div></div>:null}
-    {papers.length ? <div aria-busy={searching} className="drw-literature-list">
+    {papers.length ? <div aria-busy={searching || (recommended && !!feed.loading)} className="drw-literature-list">
       {papers.map(paper => <PaperCard key={paper.id} paper={paper}
         sourceLabel={recommended ? RECOMMENDATION_LABELS[feed.data.source] : undefined}
         checked={selectedIds.includes(paper.id)} onSelect={recommended ? undefined : checked => setSelected(current => checked ? [...current, paper.id] : current.filter(id => id !== paper.id))}
